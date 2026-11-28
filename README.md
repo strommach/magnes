@@ -1,17 +1,25 @@
 # Magnes (`mag`)
 
-Magnes is a clean-room, minimalist modal terminal editor powered by [`editcore`](vendor/editcore) (`libeditcore`) and embedded LuaJIT.
+**Magnes (`mag`)** is a clean-room, minimalist modal terminal editor written in strict C99 and powered by [`editcore`](vendor/editcore) (`libeditcore`) and embedded LuaJIT.
+
+## Highlights
+
+- **Huge-File Ready:** Opens files via `mmap` + `ec_doc_create_borrowed` with atomic `mkstemp`/`fsync`/`rename` saves.
+- **Ergonomic Modal UX:** Normal / Insert / Select / Command modes with built-in Kakoune-style floating `which-key` popups generated directly from the live keymap trie.
+- **Deadlock-Free Shell Pipes:** Kakoune-style `|cmd<CR>` (multi-cursor atomic filter), `!cmd<CR>` (insert stdout), and `<M-|>cmd<CR>` (run into statusline or `*shell*` scratch buffer) backed by non-blocking `poll()`.
+- **Fast Navigation:** Native `rg` + `fzf` integration for files (`<Space>f`), live grep (`<Space>/`), and MRU buffer switching/closing (`<Space>b`).
+- **Lightweight LuaJIT Config:** Configure keymaps, commands, and buffer helpers in `~/.config/mag/init.lua`.
 
 ## Building & Testing
 
-Requires a C99 compiler (`clang` or `gcc`), `make` (or `cmake`), and `luajit` (discoverable via `pkg-config`).
+Requires a C99 compiler (`clang` or `gcc`), `make` (or `cmake`), and `luajit` (discoverable via `pkg-config`). Optional runtime tools for navigation: `rg` and `fzf`.
 
 ### Make
 
 ```sh
 make            # Build build/mag
-make test       # Build and run unit/integration tests
-make san        # Run tests under AddressSanitizer + UndefinedBehaviorSanitizer
+make test       # Build and run all unit and integration tests
+make san        # Run all tests under AddressSanitizer + UndefinedBehaviorSanitizer
 make clean      # Remove build artifacts
 ```
 
@@ -21,9 +29,41 @@ make clean      # Remove build artifacts
 cmake -B build-cmake && cmake --build build-cmake && ctest --test-dir build-cmake --output-on-failure
 ```
 
-### Quick Smoke Check
+### Usage
 
 ```sh
+./build/mag [file...]
 ./build/mag --version
 ./build/mag --selftest
+./build/mag --no-config [file...]
+```
+
+## Keybindings
+
+| Keys | Action |
+| :--- | :--- |
+| `h`/`j`/`k`/`l`, `w`/`b`/`e`, `f`/`F`/`t`/`T` | Core motions |
+| `gh` / `gs` / `gl` / `gg` / `ge` | Goto line start, first non-blank, line end, file top, file end (`g` shows `which-key`) |
+| `u` / `U` (or `<C-r>`) | Undo / Redo |
+| `Y` / `D` / `C` | Yank / Delete / Change to end of line |
+| `v` / `V` / `x` | Char select / Line select / Kakoune line-extending select |
+| `<C-n>` | Select word under cursor, then add next match cursor |
+| `\|cmd<CR>` / `!cmd<CR>` / `<M-\|>cmd<CR>` | Filter selection(s) / Insert stdout / Run to status or `*shell*` |
+| `<Space>f` / `<Space>/` / `<Space>b` | File finder (`rg`+`fzf`) / Live grep / MRU buffer switcher (`<C-d>` closes) |
+| `<Space><Space>`, `[b`, `]b` | Alternate / previous / next buffer |
+| `<Space>w` / `<Space>q` | Save / Quit |
+| `<Space>p` | Pipe helpers from `runtime/default_init.lua` (`s` sort, `u` unique, `j` `jq`, `t` trim) |
+
+## Lua Configuration (`~/.config/mag/init.lua`)
+
+```lua
+mag.group("n", "<Space>c", "custom")
+
+mag.map("n", "<Space>cf", function()
+    mag.pipe("clang-format")
+end, "format selection")
+
+mag.cmd("WordCount", function()
+    mag.pipe_run("wc -w")
+end, "Count words in selection or line")
 ```
