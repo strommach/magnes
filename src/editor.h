@@ -152,6 +152,7 @@ struct mag_editor {
 
     /* Command/search/pipe prompt line state. */
     mag_prompt_kind prompt_kind;
+    mag_mode prompt_prev_mode;
     char prompt_buf[MAG_PROMPT_MAX];
     size_t prompt_len;
 

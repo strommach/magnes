@@ -1018,6 +1018,7 @@ static void execute_join_lines(mag_editor *ed, size_t count) {
 
 static void enter_prompt(mag_editor *ed, mag_prompt_kind kind) {
     reset_pending(ed);
+    ed->prompt_prev_mode = ed->mode;
     ed->mode = MAG_MODE_COMMAND;
     ed->prompt_kind = kind;
     ed->prompt_len = 0;
@@ -1463,7 +1464,8 @@ static void handle_insert_key(mag_editor *ed, mag_key key) {
 
 static void handle_command_key(mag_editor *ed, mag_key key) {
     if (key.kind == MAG_KEY_ESC) {
-        ed->mode = MAG_MODE_NORMAL;
+        ed->mode = (ed->prompt_prev_mode == MAG_MODE_SELECT) ? MAG_MODE_SELECT
+                                                             : MAG_MODE_NORMAL;
         ed->prompt_kind = MAG_PROMPT_NONE;
         ed->prompt_len = 0;
         ed->prompt_buf[0] = '\0';
@@ -1472,7 +1474,9 @@ static void handle_command_key(mag_editor *ed, mag_key key) {
 
     if (key.kind == MAG_KEY_BACKSPACE) {
         if (ed->prompt_len == 0) {
-            ed->mode = MAG_MODE_NORMAL;
+            ed->mode = (ed->prompt_prev_mode == MAG_MODE_SELECT)
+                           ? MAG_MODE_SELECT
+                           : MAG_MODE_NORMAL;
             ed->prompt_kind = MAG_PROMPT_NONE;
             return;
         }

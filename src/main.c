@@ -1,5 +1,6 @@
 #include "editor.h"
 #include "magnes.h"
+#include "pipe.h"
 #include "render.h"
 #include "term.h"
 
@@ -49,6 +50,8 @@ static int run_interactive(int file_count, char **files) {
         fprintf(stderr, "mag: failed to initialize editor\n");
         return 1;
     }
+
+    mag_pipe_attach(ed);
 
     if (file_count > 0) {
         mag_buffer *initial = mag_editor_current_buf(ed);
