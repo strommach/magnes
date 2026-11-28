@@ -1,0 +1,155 @@
+#include "editor.h"
+#include "test_harness.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+static char *copy_doc_str(const mag_editor *ed) {
+    mag_buffer *buf = mag_editor_current_buf(ed);
+    size_t len = ec_doc_byte_len(buf->doc);
+    char *s = (char *)malloc(len + 1);
+    if (s == NULL) {
+        return NULL;
+    }
+    (void)ec_doc_copy(buf->doc, 0, s, len);
+    s[len] = '\0';
+    return s;
+}
+
+MAG_TEST(insert_undo_redo_and_ergonomic_motions) {
+    mag_editor *ed = mag_editor_create(80, 24);
+    MAG_ASSERT(ed != NULL);
+
+    /* Insert two lines in one insert session -> single atomic undo! */
+    MAG_ASSERT_EQ_INT(
+        mag_editor_feed_keys(ed, "i  alpha beta<CR>gamma delta<Esc>"), MAG_OK);
+    MAG_ASSERT_EQ_INT(ed->mode, MAG_MODE_NORMAL);
+
+    char *text = copy_doc_str(ed);
+    MAG_ASSERT_STR_EQ(text, "  alpha beta\ngamma delta");
+    free(text);
+
+    /* u undoes the entire insert session; U redoes it (ergonomic symmetry). */
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "u"), MAG_OK);
+    MAG_ASSERT_EQ_SIZE(ec_doc_byte_len(mag_editor_current_buf(ed)->doc), 0);
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "U"), MAG_OK);
+    text = copy_doc_str(ed);
+    MAG_ASSERT_STR_EQ(text, "  alpha beta\ngamma delta");
+    free(text);
+
+    /* Goto motions: gg (top), gs (first non-blank), gl (line end), gh (start). */
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "gggs"), MAG_OK);
+    mag_buffer *buf = mag_editor_current_buf(ed);
+    MAG_ASSERT_EQ_SIZE(ec_sel_get(buf->sel, 0).head, 2); /* 'a' of alpha */
+
+    /* Y yanks to EOL (consistent with D and C). */
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "Y"), MAG_OK);
+    MAG_ASSERT_STR_EQ(ed->reg_data, "alpha beta");
+
+    /* d + word motion deletes "alpha ". */
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "dw"), MAG_OK);
+    text = copy_doc_str(ed);
+    MAG_ASSERT_STR_EQ(text, "  beta\ngamma delta");
+    free(text);
+
+    /* ge jumps to last line, gl to EOL, C changes to EOL. */
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "gewComega<Esc>"), MAG_OK);
+    text = copy_doc_str(ed);
+    MAG_ASSERT_STR_EQ(text, "  beta\ngamma omega");
+    free(text);
+
+    mag_editor_destroy(ed);
+}
+
+MAG_TEST(kakoune_line_select_and_multi_cursor) {
+    mag_editor *ed = mag_editor_create(80, 24);
+    MAG_ASSERT(ed != NULL);
+
+    MAG_ASSERT_EQ_INT(
+        mag_editor_feed_keys(ed, "ione<CR>two<CR>three<CR>four<Esc>gg"),
+        MAG_OK);
+
+    /* x selects line 1, pressing x again extends to line 2, d deletes both. */
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "xxd"), MAG_OK);
+    char *text = copy_doc_str(ed);
+    MAG_ASSERT_STR_EQ(text, "three\nfour");
+    free(text);
+
+    /* Paste linewise after line 1. */
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "p"), MAG_OK);
+    text = copy_doc_str(ed);
+    MAG_ASSERT_STR_EQ(text, "three\none\ntwo\nfour");
+    free(text);
+
+    /* Multi-cursor <C-n> selects word, adds next match, and replaces both! */
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "ggxddxddxddxdd"), MAG_OK);
+    MAG_ASSERT_EQ_INT(
+        mag_editor_feed_keys(ed, "ifoo bar foo baz<Esc>gh<C-n><C-n>cqux<Esc>"),
+        MAG_OK);
+    text = copy_doc_str(ed);
+    MAG_ASSERT_STR_EQ(text, "qux bar qux baz");
+    free(text);
+
+    mag_editor_destroy(ed);
+}
+
+MAG_TEST(find_char_search_which_key_and_ex_commands) {
+    mag_editor *ed = mag_editor_create(80, 24);
+    MAG_ASSERT(ed != NULL);
+
+    /* Prefix key activates live which-key introspection. */
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "<Space>"), MAG_OK);
+    mag_which_key_entry wk[16];
+    const char *title = NULL;
+    size_t wk_cnt = mag_editor_which_key(ed, wk, 16, &title);
+    MAG_ASSERT(wk_cnt >= 5);
+    MAG_ASSERT_STR_EQ(title, "leader");
+
+    /* <Esc> clears pending prefix cleanly. */
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "<Esc>"), MAG_OK);
+    MAG_ASSERT_EQ_SIZE(mag_editor_which_key(ed, wk, 16, &title), 0);
+
+    /* Insert text, test f{c} + ; repeat + search /pattern<CR> + n. */
+    MAG_ASSERT_EQ_INT(
+        mag_editor_feed_keys(ed, "ia-b-c-d<CR>hello world hello<Esc>gg"),
+        MAG_OK);
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "f-;"), MAG_OK);
+    mag_buffer *buf = mag_editor_current_buf(ed);
+    MAG_ASSERT_EQ_SIZE(ec_sel_get(buf->sel, 0).head, 3); /* second '-' */
+
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "/hello<CR>"), MAG_OK);
+    MAG_ASSERT_EQ_SIZE(ec_sel_get(buf->sel, 0).head, 8);
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "n"), MAG_OK);
+    MAG_ASSERT_EQ_SIZE(ec_sel_get(buf->sel, 0).head, 20);
+    MAG_ASSERT_EQ_SIZE(ec_marks_count(buf->marks), 2);
+
+    /* Ex commands: :w path, :q guard, :wq. */
+    char path[256];
+    snprintf(path, sizeof(path), "/tmp/magnes_editor_test_%ld.txt",
+             (long)getpid());
+    (void)unlink(path);
+
+    /* Unsaved buffer blocks :q cleanly. */
+    MAG_ASSERT_EQ_INT(mag_editor_exec_command(ed, "q"), MAG_ERR_DIRTY);
+    MAG_ASSERT(!ed->should_quit);
+
+    char wcmd[300];
+    snprintf(wcmd, sizeof(wcmd), "w %s", path);
+    MAG_ASSERT_EQ_INT(mag_editor_exec_command(ed, wcmd), MAG_OK);
+    MAG_ASSERT(!mag_buffer_is_dirty(buf));
+
+    MAG_ASSERT_EQ_INT(mag_editor_exec_command(ed, "q"), MAG_OK);
+    MAG_ASSERT(ed->should_quit);
+
+    mag_editor_destroy(ed);
+    (void)unlink(path);
+}
+
+int main(void) {
+    MAG_RUN_TEST(insert_undo_redo_and_ergonomic_motions);
+    MAG_RUN_TEST(kakoune_line_select_and_multi_cursor);
+    MAG_RUN_TEST(find_char_search_which_key_and_ex_commands);
+    MAG_TEST_SUMMARY();
+}
