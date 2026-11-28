@@ -115,6 +115,8 @@ typedef mag_status (*mag_nav_handler_fn)(mag_editor *ed, mag_action nav_action,
                                          void *ctx);
 typedef mag_status (*mag_lua_handler_fn)(mag_editor *ed, int lua_ref,
                                          void *ctx);
+typedef bool (*mag_cmd_handler_fn)(mag_editor *ed, const char *name,
+                                   const char *arg, void *ctx);
 
 #define MAG_PENDING_MAX 16
 #define MAG_PROMPT_MAX 1024
@@ -167,6 +169,8 @@ struct mag_editor {
     void *nav_ctx;
     mag_lua_handler_fn lua_handler;
     void *lua_ctx;
+    mag_cmd_handler_fn cmd_handler;
+    void *cmd_ctx;
 };
 
 mag_editor *mag_editor_create(size_t view_width, size_t view_height);

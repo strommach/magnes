@@ -1853,6 +1853,11 @@ mag_status mag_editor_exec_command(mag_editor *ed, const char *cmdline) {
         return MAG_OK;
     }
 
+    if (ed->cmd_handler != NULL &&
+        ed->cmd_handler(ed, cmd, arg, ed->cmd_ctx)) {
+        return MAG_OK;
+    }
+
     mag_editor_set_status(ed, true, "unknown command: %s", cmd);
     return MAG_ERR_NOT_FOUND;
 }

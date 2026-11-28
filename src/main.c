@@ -1,4 +1,5 @@
 #include "editor.h"
+#include "lua_api.h"
 #include "magnes.h"
 #include "nav.h"
 #include "pipe.h"
@@ -14,9 +15,10 @@ static void print_usage(FILE *out) {
             "Usage: mag [options] [file...]\n"
             "\n"
             "Options:\n"
-            "  -v, --version    Print version information\n"
-            "  -h, --help       Show this help message\n"
-            "      --selftest   Verify editcore and LuaJIT runtime linkage\n");
+            "  -v, --version      Print version information\n"
+            "  -h, --help         Show this help message\n"
+            "      --no-config    Skip loading runtime and user init.lua\n"
+            "      --selftest     Verify editcore and LuaJIT runtime linkage\n");
 }
 
 static void print_version(void) {
@@ -24,7 +26,7 @@ static void print_version(void) {
            mag_editcore_version_string(), mag_lua_version_string());
 }
 
-static int run_interactive(int file_count, char **files) {
+static int run_interactive(int file_count, char **files, bool load_config) {
     mag_term *term = mag_term_create();
     if (term == NULL) {
         fprintf(stderr, "mag: out of memory\n");
@@ -87,6 +89,11 @@ static int run_interactive(int file_count, char **files) {
     nav_ctx.screen = scr;
     mag_nav_attach(ed, &nav_ctx);
 
+    mag_lua *lua = mag_lua_create(ed);
+    if (lua != NULL && load_config) {
+        (void)mag_lua_load_default_configs(lua);
+    }
+
     while (!ed->should_quit) {
         mag_renderer_draw(&renderer, ed, scr);
         (void)mag_term_flush(term, scr);
@@ -105,6 +112,7 @@ static int run_interactive(int file_count, char **files) {
         }
     }
 
+    mag_lua_destroy(lua);
     mag_editor_destroy(ed);
     mag_screen_destroy(scr);
     mag_term_destroy(term);
@@ -114,6 +122,7 @@ static int run_interactive(int file_count, char **files) {
 int main(int argc, char **argv) {
     char **files = NULL;
     int file_count = 0;
+    bool load_config = true;
 
     if (argc > 1) {
         files = (char **)calloc((size_t)argc, sizeof(*files));
@@ -134,6 +143,10 @@ int main(int argc, char **argv) {
             free(files);
             print_usage(stdout);
             return 0;
+        }
+        if (strcmp(arg, "--no-config") == 0) {
+            load_config = false;
+            continue;
         }
         if (strcmp(arg, "--selftest") == 0) {
             free(files);
@@ -156,7 +169,7 @@ int main(int argc, char **argv) {
         files[file_count++] = argv[i];
     }
 
-    int rc = run_interactive(file_count, files);
+    int rc = run_interactive(file_count, files, load_config);
     free(files);
     return rc;
 }
