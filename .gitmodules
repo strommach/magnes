@@ -1,0 +1,3 @@
+[submodule "vendor/editcore"]
+	path = vendor/editcore
+	url = git@github.com:strommach/editcore.git

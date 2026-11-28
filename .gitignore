@@ -1,0 +1,17 @@
+# Build outputs
+build/
+build-cmake/
+*.o
+*.a
+*.so
+*.dylib
+*.dSYM/
+compile_commands.json
+
+# OS & editor artifacts
+.DS_Store
+*.swp
+*.swo
+*~
+.vscode/
+.idea/
