@@ -33,7 +33,13 @@ mag_status mag_pipe_filter_selections(mag_editor *ed, const char *shell_cmd);
 mag_status mag_pipe_insert_output(mag_editor *ed, const char *shell_cmd);
 mag_status mag_pipe_run_to_scratch(mag_editor *ed, const char *shell_cmd);
 
-/* Wires the pipe engine into ed->pipe_handler for |, !, and <M-|>. */
+/* Executes an arbitrary shell command (for :!<cmd>, :make, :cc ...) and shows
+ * stdout+stderr in the statusline or a named scratch buffer (shell/make). */
+mag_status mag_pipe_exec_command(mag_editor *ed, const char *shell_cmd,
+                                 const char *scratch_name,
+                                 bool always_open_scratch);
+
+/* Wires the pipe and shell command engine into ed. */
 void mag_pipe_attach(mag_editor *ed);
 
 #endif /* MAGNES_PIPE_H */

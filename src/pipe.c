@@ -581,6 +581,86 @@ mag_status mag_pipe_run_to_scratch(mag_editor *ed, const char *shell_cmd) {
     return MAG_OK;
 }
 
+mag_status mag_pipe_exec_command(mag_editor *ed, const char *shell_cmd,
+                                 const char *scratch_name,
+                                 bool always_open_scratch) {
+    if (ed == NULL || shell_cmd == NULL || shell_cmd[0] == '\0') {
+        return MAG_ERR_INVALID_ARG;
+    }
+    const char *buf_name =
+        (scratch_name != NULL && scratch_name[0] != '\0') ? scratch_name
+                                                          : "*shell*";
+
+    mag_pipe_result res;
+    mag_pipe_result_init(&res);
+    mag_status st = mag_pipe_run(shell_cmd, NULL, 0, &res);
+    if (st != MAG_OK) {
+        mag_pipe_result_free(&res);
+        mag_editor_set_status(ed, true, "command I/O error");
+        return st;
+    }
+
+    mag_strbuf combined;
+    mag_strbuf_init(&combined);
+    (void)mag_strbuf_append_fmt(&combined, "$ %s\n", shell_cmd);
+    if (res.stdout_buf.len > 0 && res.stdout_buf.data != NULL) {
+        (void)mag_strbuf_append(&combined, res.stdout_buf.data,
+                                res.stdout_buf.len);
+        if (res.stdout_buf.data[res.stdout_buf.len - 1] != '\n') {
+            (void)mag_strbuf_append_str(&combined, "\n");
+        }
+    }
+    if (res.stderr_buf.len > 0 && res.stderr_buf.data != NULL) {
+        (void)mag_strbuf_append(&combined, res.stderr_buf.data,
+                                res.stderr_buf.len);
+        if (res.stderr_buf.data[res.stderr_buf.len - 1] != '\n') {
+            (void)mag_strbuf_append_str(&combined, "\n");
+        }
+    }
+    if (res.exit_code != 0) {
+        (void)mag_strbuf_append_fmt(&combined, "[exit %d]\n", res.exit_code);
+    }
+
+    /* Check if output is short single-line stdout with exit 0. */
+    const char *out = res.stdout_buf.data ? res.stdout_buf.data : "";
+    size_t trimmed = res.stdout_buf.len;
+    while (trimmed > 0 &&
+           (out[trimmed - 1] == '\n' || out[trimmed - 1] == '\r')) {
+        trimmed--;
+    }
+    bool multiline = (memchr(out, '\n', trimmed) != NULL) || trimmed > 80 ||
+                     res.stderr_buf.len > 0;
+
+    if (always_open_scratch || multiline || res.exit_code != 0) {
+        (void)open_or_replace_scratch(
+            ed, buf_name, combined.data ? combined.data : "", combined.len);
+        if (res.exit_code != 0) {
+            mag_editor_set_status(ed, true, "%s: exited %d", buf_name,
+                                  res.exit_code);
+        } else {
+            mag_editor_set_status(ed, false, "%s: exited 0 (%zuB)", buf_name,
+                                  res.stdout_buf.len + res.stderr_buf.len);
+        }
+    } else if (trimmed == 0) {
+        mag_editor_set_status(ed, false, "exited 0 (no output)");
+    } else {
+        mag_editor_set_status(ed, false, "%.*s", (int)trimmed, out);
+    }
+
+    mag_strbuf_free(&combined);
+    mag_status ret = (res.exit_code == 0) ? MAG_OK : MAG_ERR_IO;
+    mag_pipe_result_free(&res);
+    return ret;
+}
+
+static mag_status editor_shell_dispatch(mag_editor *ed, const char *shell_cmd,
+                                        const char *scratch_name,
+                                        bool always_open_scratch, void *ctx) {
+    (void)ctx;
+    return mag_pipe_exec_command(ed, shell_cmd, scratch_name,
+                                 always_open_scratch);
+}
+
 static mag_status editor_pipe_dispatch(mag_editor *ed, mag_prompt_kind kind,
                                        const char *shell_cmd, void *ctx) {
     (void)ctx;
@@ -605,4 +685,6 @@ void mag_pipe_attach(mag_editor *ed) {
     }
     ed->pipe_handler = editor_pipe_dispatch;
     ed->pipe_ctx = NULL;
+    ed->shell_handler = editor_shell_dispatch;
+    ed->shell_ctx = NULL;
 }

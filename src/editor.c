@@ -5,6 +5,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 /* --------------------------------------------------------------------------
  * Small utilities
@@ -2267,6 +2269,47 @@ static const char *skip_spaces(const char *s) {
     return s;
 }
 
+static bool is_executable_file(const char *path) {
+    struct stat st;
+    if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) {
+        return false;
+    }
+    return access(path, X_OK) == 0;
+}
+
+static bool cmd_in_path(const char *cmd) {
+    if (cmd == NULL || cmd[0] == '\0') {
+        return false;
+    }
+    if (strchr(cmd, '/') != NULL) {
+        return is_executable_file(cmd);
+    }
+    const char *path_env = getenv("PATH");
+    if (path_env == NULL) {
+        return false;
+    }
+    size_t cmd_len = strlen(cmd);
+    const char *p = path_env;
+    while (*p != '\0') {
+        const char *colon = strchr(p, ':');
+        size_t dir_len = colon != NULL ? (size_t)(colon - p) : strlen(p);
+        if (dir_len > 0 && dir_len + 1 + cmd_len < 1024) {
+            char full[1024];
+            memcpy(full, p, dir_len);
+            full[dir_len] = '/';
+            memcpy(full + dir_len + 1, cmd, cmd_len + 1);
+            if (is_executable_file(full)) {
+                return true;
+            }
+        }
+        if (colon == NULL) {
+            break;
+        }
+        p = colon + 1;
+    }
+    return false;
+}
+
 mag_status mag_editor_exec_command(mag_editor *ed, const char *cmdline) {
     if (ed == NULL || cmdline == NULL) {
         return MAG_ERR_INVALID_ARG;
@@ -2279,6 +2322,20 @@ mag_status mag_editor_exec_command(mag_editor *ed, const char *cmdline) {
     }
     if (*p == '\0') {
         return MAG_OK;
+    }
+
+    /* :!<shell command> runs an arbitrary shell command and shows output. */
+    if (*p == '!') {
+        const char *sh = skip_spaces(p + 1);
+        if (sh[0] == '\0') {
+            mag_editor_set_status(ed, true, "usage: :!<command>");
+            return MAG_ERR_INVALID_ARG;
+        }
+        if (ed->shell_handler == NULL) {
+            mag_editor_set_status(ed, true, "shell runner not wired");
+            return MAG_ERR_NOT_FOUND;
+        }
+        return ed->shell_handler(ed, sh, "*shell*", false, ed->shell_ctx);
     }
 
     /* Numeric command :<line> jumps to 1-based line number. */
@@ -2444,9 +2501,41 @@ mag_status mag_editor_exec_command(mag_editor *ed, const char *cmdline) {
         return MAG_OK;
     }
 
+    if (strcmp(cmd, "make") == 0) {
+        if (ed->shell_handler == NULL) {
+            mag_editor_set_status(ed, true, "shell runner not wired");
+            return MAG_ERR_NOT_FOUND;
+        }
+        char full_cmd[MAG_PROMPT_MAX];
+        if (arg[0] != '\0') {
+            snprintf(full_cmd, sizeof(full_cmd), "make %s", arg);
+        } else {
+            snprintf(full_cmd, sizeof(full_cmd), "make");
+        }
+        return ed->shell_handler(ed, full_cmd, "*make*", true, ed->shell_ctx);
+    }
+
+    if (strcmp(cmd, "sh") == 0 || strcmp(cmd, "run") == 0) {
+        if (arg[0] == '\0') {
+            mag_editor_set_status(ed, true, "usage: :sh <command>");
+            return MAG_ERR_INVALID_ARG;
+        }
+        if (ed->shell_handler == NULL) {
+            mag_editor_set_status(ed, true, "shell runner not wired");
+            return MAG_ERR_NOT_FOUND;
+        }
+        return ed->shell_handler(ed, arg, "*shell*", false, ed->shell_ctx);
+    }
+
     if (ed->cmd_handler != NULL &&
         ed->cmd_handler(ed, cmd, arg, ed->cmd_ctx)) {
         return MAG_OK;
+    }
+
+    /* Allow running any executable in PATH directly (e.g. :cc main.c && ./a.out). */
+    if (ed->shell_handler != NULL && cmd_in_path(cmd)) {
+        return ed->shell_handler(ed, tok_start, "*shell*", false,
+                                 ed->shell_ctx);
     }
 
     mag_editor_set_status(ed, true, "unknown command: %s", cmd);

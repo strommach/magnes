@@ -150,6 +150,10 @@ typedef mag_status (*mag_lua_handler_fn)(mag_editor *ed, int lua_ref,
                                          void *ctx);
 typedef bool (*mag_cmd_handler_fn)(mag_editor *ed, const char *name,
                                    const char *arg, void *ctx);
+typedef mag_status (*mag_shell_handler_fn)(mag_editor *ed,
+                                           const char *shell_cmd,
+                                           const char *scratch_name,
+                                           bool always_open_scratch, void *ctx);
 
 #define MAG_PENDING_MAX 16
 #define MAG_PROMPT_MAX 1024
@@ -204,6 +208,8 @@ struct mag_editor {
     void *lua_ctx;
     mag_cmd_handler_fn cmd_handler;
     void *cmd_ctx;
+    mag_shell_handler_fn shell_handler;
+    void *shell_ctx;
 };
 
 mag_editor *mag_editor_create(size_t view_width, size_t view_height);
