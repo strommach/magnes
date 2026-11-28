@@ -1,5 +1,6 @@
 #include "editor.h"
 #include "magnes.h"
+#include "nav.h"
 #include "pipe.h"
 #include "render.h"
 #include "term.h"
@@ -78,6 +79,13 @@ static int run_interactive(int file_count, char **files) {
 
     mag_renderer renderer;
     mag_renderer_init(&renderer);
+
+    mag_nav_ctx nav_ctx;
+    memset(&nav_ctx, 0, sizeof(nav_ctx));
+    nav_ctx.term = term;
+    nav_ctx.renderer = &renderer;
+    nav_ctx.screen = scr;
+    mag_nav_attach(ed, &nav_ctx);
 
     while (!ed->should_quit) {
         mag_renderer_draw(&renderer, ed, scr);
