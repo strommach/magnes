@@ -15,7 +15,9 @@ typedef enum mag_status {
     MAG_ERR_INVALID_ARG = 2,
     MAG_ERR_IO = 3,
     MAG_ERR_EDITCORE = 4,
-    MAG_ERR_LUA = 5
+    MAG_ERR_LUA = 5,
+    MAG_ERR_NOT_FOUND = 6,
+    MAG_ERR_DIRTY = 7
 } mag_status;
 
 const char *mag_version_string(void);
