@@ -1226,6 +1226,383 @@ static void multi_cursor_add_next(mag_editor *ed) {
 }
 
 /* --------------------------------------------------------------------------
+ * First-Class Multi-Cursor Helpers (spawn, cycle, prune, multi-edit)
+ * -------------------------------------------------------------------------- */
+
+#define MAG_MC_MAX_CURSORS 512u
+
+static void sel_rebuild_without(ec_sel_set *sel, size_t drop_idx) {
+    size_t cnt = ec_sel_count(sel);
+    if (cnt <= 1 || drop_idx >= cnt) {
+        return;
+    }
+    size_t old_primary = ec_sel_primary_index(sel);
+    ec_cursor *saved = (ec_cursor *)calloc(cnt, sizeof(*saved));
+    if (saved == NULL) {
+        return;
+    }
+    for (size_t i = 0; i < cnt; i++) {
+        saved[i] = ec_sel_get(sel, i);
+    }
+
+    size_t new_cnt = 0;
+    size_t new_primary = 0;
+    bool first = true;
+    for (size_t i = 0; i < cnt; i++) {
+        if (i == drop_idx) {
+            continue;
+        }
+        if (first) {
+            (void)ec_sel_set_single(sel, saved[i].anchor, saved[i].head);
+            first = false;
+        } else {
+            (void)ec_sel_add(sel, saved[i].anchor, saved[i].head);
+        }
+        if (i == old_primary) {
+            new_primary = new_cnt;
+        } else if (drop_idx == old_primary && i == old_primary + 1) {
+            new_primary = new_cnt;
+        }
+        new_cnt++;
+    }
+    if (new_primary >= ec_sel_count(sel)) {
+        new_primary = ec_sel_count(sel) - 1;
+    }
+    (void)ec_sel_set_primary(sel, new_primary);
+    free(saved);
+}
+
+static void mc_report_status(mag_editor *ed, const mag_buffer *buf) {
+    size_t cnt = ec_sel_count(buf->sel);
+    size_t p = ec_sel_primary_index(buf->sel) + 1;
+    if (cnt > 1) {
+        mag_editor_set_status(ed, false, "cursor %zu/%zu", p, cnt);
+    } else {
+        mag_editor_set_status(ed, false, "1 cursor");
+    }
+}
+
+static void mc_add_vertical(mag_editor *ed, int dir, size_t count) {
+    mag_buffer *buf = mag_editor_current_buf(ed);
+    if (buf == NULL) {
+        return;
+    }
+    size_t lines = ec_doc_line_count(buf->doc);
+    ec_cursor pcur = ec_sel_get(buf->sel, ec_sel_primary_index(buf->sel));
+    ec_pos ppos;
+    if (ec_doc_byte_to_pos(buf->doc, pcur.head, &ppos) != EC_OK) {
+        return;
+    }
+    size_t target_col = ppos.col;
+    size_t orig_primary_head = pcur.head;
+
+    for (size_t step = 0; step < count; step++) {
+        size_t cnt = ec_sel_count(buf->sel);
+        if (cnt >= MAG_MC_MAX_CURSORS) {
+            break;
+        }
+        /* Extend upward from the top-most cursor, downward from bottom-most. */
+        ec_cursor edge = ec_sel_get(buf->sel, dir < 0 ? 0 : cnt - 1);
+        ec_pos epos;
+        if (ec_doc_byte_to_pos(buf->doc, edge.head, &epos) != EC_OK) {
+            break;
+        }
+        if (dir < 0 && epos.line == 0) {
+            break;
+        }
+        if (dir > 0 && epos.line + 1 >= lines) {
+            break;
+        }
+        ec_pos next_pos;
+        next_pos.line = dir < 0 ? epos.line - 1 : epos.line + 1;
+        next_pos.col = target_col;
+        size_t new_off = 0;
+        if (ec_doc_pos_to_byte(buf->doc, next_pos, &new_off) != EC_OK) {
+            break;
+        }
+        new_off = clamp_normal_offset(buf->doc, new_off);
+        (void)ec_sel_add(buf->sel, new_off, new_off);
+    }
+
+    /* Keep original main cursor as primary. */
+    size_t final_cnt = ec_sel_count(buf->sel);
+    for (size_t i = 0; i < final_cnt; i++) {
+        if (ec_sel_get(buf->sel, i).head == orig_primary_head) {
+            (void)ec_sel_set_primary(buf->sel, i);
+            break;
+        }
+    }
+    mc_report_status(ed, buf);
+}
+
+static void mc_select_all_pattern(mag_editor *ed, const char *needle,
+                                  size_t needle_len) {
+    mag_buffer *buf = mag_editor_current_buf(ed);
+    if (buf == NULL || needle == NULL || needle_len == 0) {
+        return;
+    }
+    size_t orig_head = ec_sel_get(buf->sel, ec_sel_primary_index(buf->sel)).head;
+
+    size_t pos = 0;
+    size_t match = 0;
+    size_t added = 0;
+    size_t best_primary = 0;
+    bool found_primary = false;
+
+    while (added < MAG_MC_MAX_CURSORS &&
+           ec_doc_find(buf->doc, pos, needle, needle_len, &match) == EC_OK) {
+        size_t end_inc = ec_doc_prev_char(buf->doc, match + needle_len);
+        if (added == 0) {
+            (void)ec_sel_set_single(buf->sel, match, end_inc);
+        } else {
+            (void)ec_sel_add(buf->sel, match, end_inc);
+        }
+        if (!found_primary &&
+            ((orig_head >= match && orig_head < match + needle_len) ||
+             match >= orig_head)) {
+            best_primary = ec_sel_count(buf->sel) - 1;
+            found_primary = true;
+        }
+        added++;
+        pos = match + needle_len;
+    }
+
+    if (added == 0) {
+        mag_editor_set_status(ed, true, "no matches found");
+        return;
+    }
+
+    if (best_primary < ec_sel_count(buf->sel)) {
+        (void)ec_sel_set_primary(buf->sel, best_primary);
+    }
+    ed->mode = MAG_MODE_SELECT;
+    ed->select_linewise = false;
+    mc_report_status(ed, buf);
+}
+
+static void mc_select_all_word(mag_editor *ed) {
+    mag_buffer *buf = mag_editor_current_buf(ed);
+    if (buf == NULL) {
+        return;
+    }
+
+    /* If already selecting, use the primary selection text as needle. */
+    if (ed->mode == MAG_MODE_SELECT) {
+        ec_cursor pcur = ec_sel_get(buf->sel, ec_sel_primary_index(buf->sel));
+        ec_range r = selection_byte_range(buf->doc, pcur, false);
+        if (r.end > r.start) {
+            size_t len = r.end - r.start;
+            char *needle = (char *)malloc(len + 1);
+            if (needle != NULL) {
+                (void)ec_doc_copy(buf->doc, r.start, needle, len);
+                needle[len] = '\0';
+                mc_select_all_pattern(ed, needle, len);
+                free(needle);
+            }
+            return;
+        }
+    }
+
+    /* Otherwise use the word under the primary cursor (or active search). */
+    size_t head = ec_sel_get(buf->sel, ec_sel_primary_index(buf->sel)).head;
+    ec_range wr;
+    if (textobj_word_range(buf->doc, head, false, false, &wr) &&
+        wr.end > wr.start && is_word_byte(doc_byte_at(buf->doc, wr.start))) {
+        size_t wlen = wr.end - wr.start;
+        char *word = (char *)malloc(wlen + 1);
+        if (word != NULL) {
+            (void)ec_doc_copy(buf->doc, wr.start, word, wlen);
+            word[wlen] = '\0';
+            free(ed->search_query);
+            ed->search_query = word;
+            update_search_marks(ed, ed->search_query);
+            mc_select_all_pattern(ed, ed->search_query, wlen);
+        }
+        return;
+    }
+
+    if (ed->search_query != NULL && ed->search_query[0] != '\0') {
+        mc_select_all_pattern(ed, ed->search_query, strlen(ed->search_query));
+    } else {
+        mag_editor_set_status(ed, true, "no word under cursor or active search");
+    }
+}
+
+static void mc_cycle_primary(mag_editor *ed, int dir) {
+    mag_buffer *buf = mag_editor_current_buf(ed);
+    if (buf == NULL) {
+        return;
+    }
+    size_t cnt = ec_sel_count(buf->sel);
+    if (cnt <= 1) {
+        return;
+    }
+    size_t cur = ec_sel_primary_index(buf->sel);
+    size_t next = (dir > 0) ? ((cur + 1) % cnt) : ((cur + cnt - 1) % cnt);
+    (void)ec_sel_set_primary(buf->sel, next);
+    mc_report_status(ed, buf);
+}
+
+static void mc_apply_motion_all(mag_editor *ed, mag_action act, size_t count) {
+    mag_buffer *buf = mag_editor_current_buf(ed);
+    if (buf == NULL) {
+        return;
+    }
+    size_t cnt = ec_sel_count(buf->sel);
+    size_t old_primary = ec_sel_primary_index(buf->sel);
+    bool keep_anchor = (ed->mode == MAG_MODE_SELECT);
+
+    ec_cursor *moved = (ec_cursor *)calloc(cnt, sizeof(*moved));
+    if (moved == NULL) {
+        return;
+    }
+
+    size_t primary_new_head = 0;
+    for (size_t i = 0; i < cnt; i++) {
+        ec_cursor c = ec_sel_get(buf->sel, i);
+        size_t next_head = c.head;
+        switch (act) {
+        case MAG_ACT_LEFT:
+            next_head = motion_left(buf->doc, c.head, count);
+            break;
+        case MAG_ACT_RIGHT:
+            next_head = motion_right(buf->doc, c.head, count, false);
+            break;
+        case MAG_ACT_DOWN:
+            next_head = motion_vertical(buf->doc, c.head, 1, count);
+            break;
+        case MAG_ACT_UP:
+            next_head = motion_vertical(buf->doc, c.head, -1, count);
+            break;
+        case MAG_ACT_WORD_NEXT:
+            next_head = motion_word_next(buf->doc, c.head, count);
+            break;
+        case MAG_ACT_WORD_PREV:
+            next_head = motion_word_prev(buf->doc, c.head, count);
+            break;
+        case MAG_ACT_WORD_END:
+            next_head = motion_word_end(buf->doc, c.head, count);
+            break;
+        case MAG_ACT_BIGWORD_NEXT:
+            next_head = motion_bigword_next(buf->doc, c.head, count);
+            break;
+        case MAG_ACT_BIGWORD_PREV:
+            next_head = motion_bigword_prev(buf->doc, c.head, count);
+            break;
+        case MAG_ACT_BIGWORD_END:
+            next_head = motion_bigword_end(buf->doc, c.head, count);
+            break;
+        case MAG_ACT_LINE_START:
+            next_head = motion_line_start(buf->doc, c.head);
+            break;
+        case MAG_ACT_LINE_FIRST_NONBLANK:
+            next_head = motion_first_nonblank(buf->doc, c.head);
+            break;
+        case MAG_ACT_LINE_END:
+            next_head = motion_line_end(buf->doc, c.head, false);
+            break;
+        default:
+            break;
+        }
+        next_head = clamp_normal_offset(buf->doc, next_head);
+        moved[i].anchor = keep_anchor ? c.anchor : next_head;
+        moved[i].head = next_head;
+        if (i == old_primary) {
+            primary_new_head = next_head;
+        }
+    }
+
+    (void)ec_sel_set_single(buf->sel, moved[0].anchor, moved[0].head);
+    for (size_t i = 1; i < cnt; i++) {
+        (void)ec_sel_add(buf->sel, moved[i].anchor, moved[i].head);
+    }
+    free(moved);
+
+    size_t final_cnt = ec_sel_count(buf->sel);
+    for (size_t i = 0; i < final_cnt; i++) {
+        if (ec_sel_get(buf->sel, i).head == primary_new_head) {
+            (void)ec_sel_set_primary(buf->sel, i);
+            break;
+        }
+    }
+    reset_pending(ed);
+    editor_ensure_cursor_visible(ed);
+}
+
+static void mc_enter_insert(mag_editor *ed, mag_action act) {
+    mag_buffer *buf = mag_editor_current_buf(ed);
+    if (buf == NULL) {
+        return;
+    }
+    size_t cnt = ec_sel_count(buf->sel);
+    size_t old_primary = ec_sel_primary_index(buf->sel);
+    size_t *targets = (size_t *)calloc(cnt, sizeof(*targets));
+    if (targets == NULL) {
+        return;
+    }
+
+    if (act == MAG_ACT_OPEN_BELOW || act == MAG_ACT_OPEN_ABOVE) {
+        insert_tx_ensure(ed, buf->doc);
+        for (size_t i = cnt; i > 0; i--) {
+            size_t idx = i - 1;
+            size_t h = ec_sel_get(buf->sel, idx).head;
+            size_t ins = (act == MAG_ACT_OPEN_BELOW)
+                             ? motion_line_end(buf->doc, h, true)
+                             : motion_line_start(buf->doc, h);
+            (void)ec_doc_insert(buf->doc, ins, "\n", 1);
+            targets[idx] = (act == MAG_ACT_OPEN_BELOW) ? ins + 1 : ins;
+        }
+        /* Adjust earlier targets for newlines inserted before them. */
+        for (size_t i = 0; i < cnt; i++) {
+            targets[i] += i;
+        }
+    } else {
+        for (size_t i = 0; i < cnt; i++) {
+            ec_cursor c = ec_sel_get(buf->sel, i);
+            size_t h = c.head;
+            if (act == MAG_ACT_INSERT) {
+                targets[i] = (ed->mode == MAG_MODE_SELECT)
+                                 ? ec_cursor_range(c).start
+                                 : h;
+            } else if (act == MAG_ACT_INSERT_LINE_START) {
+                targets[i] = motion_first_nonblank(buf->doc, h);
+            } else if (act == MAG_ACT_APPEND) {
+                size_t base = (ed->mode == MAG_MODE_SELECT)
+                                  ? ec_cursor_range(c).end
+                                  : h;
+                if (base < ec_doc_byte_len(buf->doc) &&
+                    doc_byte_at(buf->doc, base) != '\n') {
+                    targets[i] = ec_doc_next_char(buf->doc, base);
+                } else {
+                    targets[i] = base;
+                }
+            } else if (act == MAG_ACT_APPEND_LINE_END) {
+                targets[i] = motion_line_end(buf->doc, h, true);
+            } else {
+                targets[i] = h;
+            }
+        }
+    }
+
+    size_t primary_target = targets[old_primary < cnt ? old_primary : 0];
+    (void)ec_sel_set_single(buf->sel, targets[0], targets[0]);
+    for (size_t i = 1; i < cnt; i++) {
+        (void)ec_sel_add(buf->sel, targets[i], targets[i]);
+    }
+    free(targets);
+
+    size_t final_cnt = ec_sel_count(buf->sel);
+    for (size_t i = 0; i < final_cnt; i++) {
+        if (ec_sel_get(buf->sel, i).head == primary_target) {
+            (void)ec_sel_set_primary(buf->sel, i);
+            break;
+        }
+    }
+    ed->mode = MAG_MODE_INSERT;
+    ed->select_linewise = false;
+}
+
+/* --------------------------------------------------------------------------
  * Action Execution (Normal & Select modes)
  * -------------------------------------------------------------------------- */
 
@@ -1579,8 +1956,19 @@ static void execute_action(mag_editor *ed, mag_action act) {
     size_t count = effective_count(ed);
     size_t head = ec_sel_get(buf->sel, ec_sel_primary_index(buf->sel)).head;
 
-    /* Motion dispatch (handles normal, select, and operator-pending). */
+    /* Motion dispatch (handles normal, select, multi-cursor, and operator-pending). */
     if (is_motion_action(act)) {
+        if (ed->pending_op == MAG_OP_NONE && ec_sel_count(buf->sel) > 1 &&
+            (act == MAG_ACT_LEFT || act == MAG_ACT_RIGHT ||
+             act == MAG_ACT_DOWN || act == MAG_ACT_UP ||
+             act == MAG_ACT_WORD_NEXT || act == MAG_ACT_WORD_PREV ||
+             act == MAG_ACT_WORD_END || act == MAG_ACT_BIGWORD_NEXT ||
+             act == MAG_ACT_BIGWORD_PREV || act == MAG_ACT_BIGWORD_END ||
+             act == MAG_ACT_LINE_START || act == MAG_ACT_LINE_FIRST_NONBLANK ||
+             act == MAG_ACT_LINE_END)) {
+            mc_apply_motion_all(ed, act, count);
+            return;
+        }
         size_t target = head;
         bool inclusive = false;
         bool linewise = false;
@@ -1662,55 +2050,13 @@ static void execute_action(mag_editor *ed, mag_action act) {
 
     switch (act) {
     case MAG_ACT_INSERT:
-        ed->mode = MAG_MODE_INSERT;
-        ed->select_linewise = false;
-        (void)ec_sel_set_single(buf->sel, head, head);
+    case MAG_ACT_INSERT_LINE_START:
+    case MAG_ACT_APPEND:
+    case MAG_ACT_APPEND_LINE_END:
+    case MAG_ACT_OPEN_BELOW:
+    case MAG_ACT_OPEN_ABOVE:
+        mc_enter_insert(ed, act);
         break;
-    case MAG_ACT_INSERT_LINE_START: {
-        size_t dest = motion_first_nonblank(buf->doc, head);
-        ed->mode = MAG_MODE_INSERT;
-        ed->select_linewise = false;
-        (void)ec_sel_set_single(buf->sel, dest, dest);
-        break;
-    }
-    case MAG_ACT_APPEND: {
-        size_t dest = head;
-        if (head < ec_doc_byte_len(buf->doc) &&
-            doc_byte_at(buf->doc, head) != '\n') {
-            dest = ec_doc_next_char(buf->doc, head);
-        }
-        ed->mode = MAG_MODE_INSERT;
-        ed->select_linewise = false;
-        (void)ec_sel_set_single(buf->sel, dest, dest);
-        break;
-    }
-    case MAG_ACT_APPEND_LINE_END: {
-        size_t dest = motion_line_end(buf->doc, head, true);
-        ed->mode = MAG_MODE_INSERT;
-        ed->select_linewise = false;
-        (void)ec_sel_set_single(buf->sel, dest, dest);
-        break;
-    }
-    case MAG_ACT_OPEN_BELOW: {
-        size_t eol = motion_line_end(buf->doc, head, true);
-        insert_tx_ensure(ed, buf->doc);
-        if (ec_doc_insert(buf->doc, eol, "\n", 1) == EC_OK) {
-            ed->mode = MAG_MODE_INSERT;
-            ed->select_linewise = false;
-            (void)ec_sel_set_single(buf->sel, eol + 1, eol + 1);
-        }
-        break;
-    }
-    case MAG_ACT_OPEN_ABOVE: {
-        size_t sol = motion_line_start(buf->doc, head);
-        insert_tx_ensure(ed, buf->doc);
-        if (ec_doc_insert(buf->doc, sol, "\n", 1) == EC_OK) {
-            ed->mode = MAG_MODE_INSERT;
-            ed->select_linewise = false;
-            (void)ec_sel_set_single(buf->sel, sol, sol);
-        }
-        break;
-    }
     case MAG_ACT_UNDO: {
         size_t undone = 0;
         for (size_t i = 0; i < count && ec_doc_can_undo(buf->doc); i++) {
@@ -1849,6 +2195,49 @@ static void execute_action(mag_editor *ed, mag_action act) {
     case MAG_ACT_MULTI_NEXT:
         multi_cursor_add_next(ed);
         break;
+    case MAG_ACT_MC_ADD_ABOVE:
+        mc_add_vertical(ed, -1, count);
+        break;
+    case MAG_ACT_MC_ADD_BELOW:
+        mc_add_vertical(ed, 1, count);
+        break;
+    case MAG_ACT_MC_ALL_WORD:
+        mc_select_all_word(ed);
+        break;
+    case MAG_ACT_MC_ALL_SEARCH:
+        if (ed->search_query != NULL && ed->search_query[0] != '\0') {
+            mc_select_all_pattern(ed, ed->search_query,
+                                  strlen(ed->search_query));
+        } else {
+            mag_editor_set_status(ed, true, "no active search pattern");
+        }
+        break;
+    case MAG_ACT_MC_NEXT_PRIMARY:
+        mc_cycle_primary(ed, 1);
+        break;
+    case MAG_ACT_MC_PREV_PRIMARY:
+        mc_cycle_primary(ed, -1);
+        break;
+    case MAG_ACT_MC_KEEP_PRIMARY:
+        ec_sel_clear_secondary(buf->sel);
+        mc_report_status(ed, buf);
+        break;
+    case MAG_ACT_MC_REMOVE_PRIMARY:
+        sel_rebuild_without(buf->sel, ec_sel_primary_index(buf->sel));
+        mc_report_status(ed, buf);
+        break;
+    case MAG_ACT_MC_REMOVE_FIRST:
+        sel_rebuild_without(buf->sel, 0);
+        mc_report_status(ed, buf);
+        break;
+    case MAG_ACT_MC_REMOVE_LAST: {
+        size_t cnt = ec_sel_count(buf->sel);
+        if (cnt > 1) {
+            sel_rebuild_without(buf->sel, cnt - 1);
+        }
+        mc_report_status(ed, buf);
+        break;
+    }
     case MAG_ACT_PROMPT_COMMAND:
         enter_prompt(ed, MAG_PROMPT_COMMAND);
         return;
@@ -1941,13 +2330,47 @@ static void handle_insert_key(mag_editor *ed, mag_key key) {
          key.cp == '[')) {
         insert_tx_finish(ed, buf->doc);
         ed->mode = MAG_MODE_NORMAL;
-        size_t head = ec_sel_get(buf->sel, ec_sel_primary_index(buf->sel)).head;
-        ec_pos pos;
-        if (ec_doc_byte_to_pos(buf->doc, head, &pos) == EC_OK && pos.col > 0) {
-            head = ec_doc_prev_char(buf->doc, head);
+        size_t cnt = ec_sel_count(buf->sel);
+        if (cnt <= 1) {
+            size_t head =
+                ec_sel_get(buf->sel, ec_sel_primary_index(buf->sel)).head;
+            ec_pos pos;
+            if (ec_doc_byte_to_pos(buf->doc, head, &pos) == EC_OK &&
+                pos.col > 0) {
+                head = ec_doc_prev_char(buf->doc, head);
+            }
+            set_primary_cursor(ed, head, false, false);
+        } else {
+            /* Preserve all cursors on Insert <Esc> so multi-cursor editing can
+             * continue; pressing <Esc> again in Normal collapses to primary. */
+            size_t old_primary = ec_sel_primary_index(buf->sel);
+            size_t *heads = (size_t *)calloc(cnt, sizeof(*heads));
+            if (heads != NULL) {
+                for (size_t i = 0; i < cnt; i++) {
+                    size_t h = ec_sel_get(buf->sel, i).head;
+                    ec_pos pos;
+                    if (ec_doc_byte_to_pos(buf->doc, h, &pos) == EC_OK &&
+                        pos.col > 0) {
+                        h = ec_doc_prev_char(buf->doc, h);
+                    }
+                    heads[i] = clamp_normal_offset(buf->doc, h);
+                }
+                size_t phead = heads[old_primary < cnt ? old_primary : 0];
+                (void)ec_sel_set_single(buf->sel, heads[0], heads[0]);
+                for (size_t i = 1; i < cnt; i++) {
+                    (void)ec_sel_add(buf->sel, heads[i], heads[i]);
+                }
+                free(heads);
+                size_t fcnt = ec_sel_count(buf->sel);
+                for (size_t i = 0; i < fcnt; i++) {
+                    if (ec_sel_get(buf->sel, i).head == phead) {
+                        (void)ec_sel_set_primary(buf->sel, i);
+                        break;
+                    }
+                }
+                editor_ensure_cursor_visible(ed);
+            }
         }
-        ec_sel_clear_secondary(buf->sel);
-        set_primary_cursor(ed, head, false, false);
         return;
     }
 
@@ -2029,6 +2452,7 @@ static void handle_insert_key(mag_editor *ed, mag_key key) {
             }
         } else {
             /* Insert at every cursor back-to-front inside the active tx. */
+            size_t old_primary = ec_sel_primary_index(buf->sel);
             size_t *positions = (size_t *)calloc(cnt, sizeof(*positions));
             if (positions != NULL) {
                 for (size_t i = 0; i < cnt; i++) {
@@ -2042,6 +2466,9 @@ static void handle_insert_key(mag_editor *ed, mag_key key) {
                 for (size_t i = 1; i < cnt; i++) {
                     size_t shifted = positions[i] + (i + 1) * len;
                     (void)ec_sel_add(buf->sel, shifted, shifted);
+                }
+                if (old_primary < ec_sel_count(buf->sel)) {
+                    (void)ec_sel_set_primary(buf->sel, old_primary);
                 }
                 free(positions);
             }
@@ -2656,7 +3083,7 @@ void mag_editor_register_default_keymaps(mag_editor *ed) {
     (void)mag_keymap_bind_action(km, N, "r", MAG_ACT_REPLACE_CHAR,
                                  "replace char");
 
-    /* Selection & multi-cursor */
+    /* Selection & first-class multi-cursor */
     (void)mag_keymap_bind_action(km, N, "v", MAG_ACT_SELECT_CHAR,
                                  "select char");
     (void)mag_keymap_bind_action(km, N, "V", MAG_ACT_SELECT_LINE,
@@ -2665,6 +3092,37 @@ void mag_editor_register_default_keymaps(mag_editor *ed) {
                                  "select/extend line");
     (void)mag_keymap_bind_action(km, N, "<C-n>", MAG_ACT_MULTI_NEXT,
                                  "add next match cursor");
+    (void)mag_keymap_bind_action(km, N, "<M-k>", MAG_ACT_MC_ADD_ABOVE,
+                                 "add cursor above");
+    (void)mag_keymap_bind_action(km, N, "<C-Up>", MAG_ACT_MC_ADD_ABOVE,
+                                 "add cursor above");
+    (void)mag_keymap_bind_action(km, N, "<M-j>", MAG_ACT_MC_ADD_BELOW,
+                                 "add cursor below");
+    (void)mag_keymap_bind_action(km, N, "<C-Down>", MAG_ACT_MC_ADD_BELOW,
+                                 "add cursor below");
+
+    /* Discoverable 'm' multicursor which-key group */
+    (void)mag_keymap_set_group_desc(km, N, "m", "multicursor");
+    (void)mag_keymap_bind_action(km, N, "mk", MAG_ACT_MC_ADD_ABOVE,
+                                 "add cursor above");
+    (void)mag_keymap_bind_action(km, N, "mj", MAG_ACT_MC_ADD_BELOW,
+                                 "add cursor below");
+    (void)mag_keymap_bind_action(km, N, "m*", MAG_ACT_MC_ALL_WORD,
+                                 "all word matches");
+    (void)mag_keymap_bind_action(km, N, "m/", MAG_ACT_MC_ALL_SEARCH,
+                                 "all search matches");
+    (void)mag_keymap_bind_action(km, N, "mn", MAG_ACT_MC_NEXT_PRIMARY,
+                                 "next primary cursor");
+    (void)mag_keymap_bind_action(km, N, "mp", MAG_ACT_MC_PREV_PRIMARY,
+                                 "prev primary cursor");
+    (void)mag_keymap_bind_action(km, N, "m,", MAG_ACT_MC_KEEP_PRIMARY,
+                                 "keep only primary");
+    (void)mag_keymap_bind_action(km, N, "md", MAG_ACT_MC_REMOVE_PRIMARY,
+                                 "drop primary cursor");
+    (void)mag_keymap_bind_action(km, N, "mf", MAG_ACT_MC_REMOVE_FIRST,
+                                 "drop first cursor");
+    (void)mag_keymap_bind_action(km, N, "ml", MAG_ACT_MC_REMOVE_LAST,
+                                 "drop last cursor");
 
     /* Prompts, search & shell pipes */
     (void)mag_keymap_bind_action(km, N, ":", MAG_ACT_PROMPT_COMMAND, "command");

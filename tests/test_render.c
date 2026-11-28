@@ -102,6 +102,18 @@ MAG_TEST(floating_which_key_card_and_command_prompt_rendering) {
     MAG_ASSERT_EQ_SIZE(scr->cursor_col, 3);
     MAG_ASSERT_EQ_INT(scr->cursor_shape, MAG_CURSOR_BAR);
 
+    /* Multi-cursor statusline shows [primary/total sel] and updates on mn. */
+    MAG_ASSERT_EQ_INT(
+        mag_editor_feed_keys(ed, "<Esc>ia<CR>b<CR>c<Esc>ggmjmj"), MAG_OK);
+    mag_renderer_draw(&r, ed, scr);
+    extract_row_ascii(scr, 16, line, sizeof(line));
+    MAG_ASSERT(strstr(line, "[1/3 sel]") != NULL);
+
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "mn"), MAG_OK);
+    mag_renderer_draw(&r, ed, scr);
+    extract_row_ascii(scr, 16, line, sizeof(line));
+    MAG_ASSERT(strstr(line, "[2/3 sel]") != NULL);
+
     mag_screen_destroy(scr);
     mag_editor_destroy(ed);
 }

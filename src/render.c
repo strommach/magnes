@@ -322,6 +322,15 @@ static void render_viewport_row(const mag_editor *ed, const mag_buffer *buf,
         }
     }
 
+    /* Render secondary cursor sitting right at EOL (e.g. after 'A' or append). */
+    if (vcol >= left_col && vcol - left_col < text_cols) {
+        bool sec_eol = false;
+        if (byte_in_selection(ed, buf, lr.end, &sec_eol) && sec_eol) {
+            mag_screen_put_cell(scr, screen_row, gutter_w + (vcol - left_col),
+                                ' ', style_secondary_cursor());
+        }
+    }
+
     if (line != stack_line) {
         free(line);
     }
@@ -358,7 +367,8 @@ static void render_statusline(const mag_editor *ed, const mag_buffer *buf,
     size_t sel_cnt = ec_sel_count(buf->sel);
     if (sel_cnt > 1) {
         char sel_info[32];
-        snprintf(sel_info, sizeof(sel_info), " [%zu sel]", sel_cnt);
+        size_t p_idx = ec_sel_primary_index(buf->sel) + 1;
+        snprintf(sel_info, sizeof(sel_info), " [%zu/%zu sel]", p_idx, sel_cnt);
         col += mag_screen_put_str(scr, row, col, scr->width - col, sel_info,
                                   style_status_dirty());
     }

@@ -55,7 +55,8 @@ cmake --install build-cmake --prefix ~/.local
 | `u` / `U` (or `<C-r>`) | Undo / Redo |
 | `Y` / `D` / `C` | Yank / Delete / Change to end of line |
 | `v` / `V` / `x` | Char select / Line select / Kakoune line-extending select |
-| `<C-n>` | Select word under cursor, then add next match cursor |
+| `<C-n>`, `<M-k>`/`<M-j>` (`<C-Up>`/`<C-Down>`) | Add next word match / add cursor above or below |
+| `m` (`mk`, `mj`, `m*`, `m/`, `mn`/`mp`, `m,`, `md`, `mf`, `ml`) | Multi-cursor hub (`which-key`): spawn, cycle main, keep primary, drop primary/first/last |
 | `\|cmd<CR>` / `!cmd<CR>` / `<M-\|>cmd<CR>` | Filter selection(s) / Insert stdout / Run to status or `*shell*` |
 | `:!<cmd>`, `:make [args]`, `:<PATH-cmd>` | Run arbitrary shell commands (e.g. `:make`, `:cc main.c -o main && ./main`) and view output |
 | `<Space>f` / `<Space>/` / `<Space>b` | File finder (`rg`+`fzf`) / Live grep / MRU buffer switcher (`<C-d>` closes) |

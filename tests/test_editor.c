@@ -208,10 +208,74 @@ MAG_TEST(motions_and_which_key_text_objects) {
     mag_editor_destroy(ed);
 }
 
+MAG_TEST(first_class_multicursor_spawn_cycle_prune_and_edit) {
+    mag_editor *ed = mag_editor_create(80, 24);
+    MAG_ASSERT(ed != NULL);
+    mag_buffer *buf = mag_editor_current_buf(ed);
+
+    /* 'm' prefix shows the live "multicursor" which-key menu. */
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "m"), MAG_OK);
+    mag_which_key_entry wk[16];
+    const char *title = NULL;
+    MAG_ASSERT_EQ_SIZE(mag_editor_which_key(ed, wk, 16, &title), 10);
+    MAG_ASSERT_STR_EQ(title, "multicursor");
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "<Esc>"), MAG_OK);
+
+    /* Create 4 lines, spawn 2 cursors below (mj mj), prepend "- " to all 3! */
+    MAG_ASSERT_EQ_INT(
+        mag_editor_feed_keys(ed, "ione<CR>two<CR>three<CR>four<Esc>gg"), MAG_OK);
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "mjmj"), MAG_OK);
+    MAG_ASSERT_EQ_SIZE(ec_sel_count(buf->sel), 3);
+    MAG_ASSERT_EQ_SIZE(ec_sel_primary_index(buf->sel), 0);
+
+    /* Move all 3 cursors right, then insert at line start ('I') + append ('A'). */
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "I- <Esc>A!<Esc>"), MAG_OK);
+    MAG_ASSERT_EQ_SIZE(ec_sel_count(buf->sel), 3); /* preserved on Insert <Esc> */
+
+    char *text = copy_doc_str(ed);
+    MAG_ASSERT_STR_EQ(text, "- one!\n- two!\n- three!\nfour");
+    free(text);
+
+    /* Cycle primary (mn/mp), drop last (ml), drop first (mf), keep primary (m,). */
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "mn"), MAG_OK);
+    MAG_ASSERT_EQ_SIZE(ec_sel_primary_index(buf->sel), 1);
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "mp"), MAG_OK);
+    MAG_ASSERT_EQ_SIZE(ec_sel_primary_index(buf->sel), 0);
+
+    /* Add cursor above from line 4 using <M-k>. */
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "m,"), MAG_OK);
+    MAG_ASSERT_EQ_SIZE(ec_sel_count(buf->sel), 1);
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "ge<M-k>"), MAG_OK);
+    MAG_ASSERT_EQ_SIZE(ec_sel_count(buf->sel), 2);
+    MAG_ASSERT_EQ_SIZE(ec_sel_primary_index(buf->sel), 1);
+
+    /* Drop first cursor (mf) leaves only the bottom cursor. */
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "mf"), MAG_OK);
+    MAG_ASSERT_EQ_SIZE(ec_sel_count(buf->sel), 1);
+
+    /* m* spawns cursors on ALL occurrences of word under cursor, md drops primary,
+     * ml drops last, and remaining matches edit atomically! */
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "ggxxxxd"), MAG_OK);
+    MAG_ASSERT_EQ_INT(
+        mag_editor_feed_keys(ed, "ifoo x foo y foo z foo<Esc>gg"), MAG_OK);
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "m*"), MAG_OK);
+    MAG_ASSERT_EQ_SIZE(ec_sel_count(buf->sel), 4);
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "mlmd"), MAG_OK);
+    MAG_ASSERT_EQ_SIZE(ec_sel_count(buf->sel), 2);
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "cBAR<Esc>"), MAG_OK);
+
+    text = copy_doc_str(ed);
+    MAG_ASSERT_STR_EQ(text, "foo x BAR y BAR z foo");
+    free(text);
+
+    mag_editor_destroy(ed);
+}
+
 int main(void) {
     MAG_RUN_TEST(insert_undo_redo_and_ergonomic_motions);
     MAG_RUN_TEST(kakoune_line_select_and_multi_cursor);
     MAG_RUN_TEST(find_char_search_which_key_and_ex_commands);
     MAG_RUN_TEST(motions_and_which_key_text_objects);
+    MAG_RUN_TEST(first_class_multicursor_spawn_cycle_prune_and_edit);
     MAG_TEST_SUMMARY();
 }
