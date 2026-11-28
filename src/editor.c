@@ -340,6 +340,497 @@ static size_t motion_word_end(const ec_doc *doc, size_t off, size_t count) {
     return off;
 }
 
+static bool is_ws_byte(unsigned char c) {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+}
+
+static size_t motion_bigword_next(const ec_doc *doc, size_t off, size_t count) {
+    size_t total = ec_doc_byte_len(doc);
+    for (size_t step = 0; step < count && off < total; step++) {
+        while (off < total && !is_ws_byte(doc_byte_at(doc, off))) {
+            off = ec_doc_next_char(doc, off);
+        }
+        while (off < total && is_ws_byte(doc_byte_at(doc, off))) {
+            off = ec_doc_next_char(doc, off);
+        }
+    }
+    return off;
+}
+
+static size_t motion_bigword_prev(const ec_doc *doc, size_t off, size_t count) {
+    for (size_t step = 0; step < count && off > 0; step++) {
+        off = ec_doc_prev_char(doc, off);
+        while (off > 0 && is_ws_byte(doc_byte_at(doc, off))) {
+            off = ec_doc_prev_char(doc, off);
+        }
+        while (off > 0) {
+            size_t prev = ec_doc_prev_char(doc, off);
+            if (is_ws_byte(doc_byte_at(doc, prev))) {
+                break;
+            }
+            off = prev;
+        }
+    }
+    return off;
+}
+
+static size_t motion_bigword_end(const ec_doc *doc, size_t off, size_t count) {
+    size_t total = ec_doc_byte_len(doc);
+    if (total == 0) {
+        return 0;
+    }
+    for (size_t step = 0; step < count; step++) {
+        size_t next = ec_doc_next_char(doc, off);
+        if (next >= total) {
+            break;
+        }
+        off = next;
+        while (off < total && is_ws_byte(doc_byte_at(doc, off))) {
+            size_t n = ec_doc_next_char(doc, off);
+            if (n == off) {
+                break;
+            }
+            off = n;
+        }
+        if (off >= total) {
+            return ec_doc_prev_char(doc, total);
+        }
+        for (;;) {
+            size_t n = ec_doc_next_char(doc, off);
+            if (n >= total || is_ws_byte(doc_byte_at(doc, n))) {
+                break;
+            }
+            off = n;
+        }
+    }
+    return off;
+}
+
+static bool line_is_blank(const ec_doc *doc, size_t line) {
+    ec_range lr;
+    if (ec_doc_line_range(doc, line, false, &lr) != EC_OK) {
+        return true;
+    }
+    for (size_t p = lr.start; p < lr.end; p++) {
+        if (!is_blank_byte(doc_byte_at(doc, p))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static size_t motion_paragraph(const ec_doc *doc, size_t off, int dir,
+                               size_t count) {
+    ec_pos pos;
+    if (ec_doc_byte_to_pos(doc, off, &pos) != EC_OK) {
+        return off;
+    }
+    size_t lines = ec_doc_line_count(doc);
+    size_t cur = pos.line;
+
+    for (size_t step = 0; step < count; step++) {
+        if (dir > 0) {
+            while (cur + 1 < lines && line_is_blank(doc, cur)) {
+                cur++;
+            }
+            while (cur + 1 < lines && !line_is_blank(doc, cur)) {
+                cur++;
+            }
+        } else {
+            if (cur > 0) {
+                cur--;
+            }
+            while (cur > 0 && line_is_blank(doc, cur)) {
+                cur--;
+            }
+            while (cur > 0 && !line_is_blank(doc, cur)) {
+                cur--;
+            }
+        }
+    }
+
+    ec_range lr;
+    if (ec_doc_line_range(doc, cur, false, &lr) != EC_OK) {
+        return off;
+    }
+    return lr.start;
+}
+
+static bool bracket_pair(unsigned char c, unsigned char *out_match,
+                         bool *out_forward) {
+    switch (c) {
+    case '(':
+        *out_match = ')';
+        *out_forward = true;
+        return true;
+    case ')':
+        *out_match = '(';
+        *out_forward = false;
+        return true;
+    case '[':
+        *out_match = ']';
+        *out_forward = true;
+        return true;
+    case ']':
+        *out_match = '[';
+        *out_forward = false;
+        return true;
+    case '{':
+        *out_match = '}';
+        *out_forward = true;
+        return true;
+    case '}':
+        *out_match = '{';
+        *out_forward = false;
+        return true;
+    case '<':
+        *out_match = '>';
+        *out_forward = true;
+        return true;
+    case '>':
+        *out_match = '<';
+        *out_forward = false;
+        return true;
+    default:
+        return false;
+    }
+}
+
+static bool motion_match_bracket(const ec_doc *doc, size_t off,
+                                 size_t *out_off) {
+    size_t total = ec_doc_byte_len(doc);
+    if (total == 0) {
+        return false;
+    }
+
+    unsigned char ch = doc_byte_at(doc, off);
+    unsigned char match = 0;
+    bool forward = true;
+    size_t start = off;
+
+    if (!bracket_pair(ch, &match, &forward)) {
+        /* Vim behavior: scan forward on current line for first delimiter. */
+        ec_pos pos;
+        ec_range lr;
+        if (ec_doc_byte_to_pos(doc, off, &pos) != EC_OK ||
+            ec_doc_line_range(doc, pos.line, false, &lr) != EC_OK) {
+            return false;
+        }
+        bool found = false;
+        for (size_t p = off; p < lr.end; p++) {
+            unsigned char c = doc_byte_at(doc, p);
+            if (bracket_pair(c, &match, &forward)) {
+                ch = c;
+                start = p;
+                found = true;
+                break;
+            }
+        }
+        if (!found) {
+            return false;
+        }
+    }
+
+    int depth = 0;
+    if (forward) {
+        for (size_t p = start; p < total; p++) {
+            unsigned char c = doc_byte_at(doc, p);
+            if (c == ch) {
+                depth++;
+            } else if (c == match) {
+                depth--;
+                if (depth == 0) {
+                    *out_off = p;
+                    return true;
+                }
+            }
+        }
+    } else {
+        size_t p = start + 1;
+        while (p > 0) {
+            p--;
+            unsigned char c = doc_byte_at(doc, p);
+            if (c == ch) {
+                depth++;
+            } else if (c == match) {
+                depth--;
+                if (depth == 0) {
+                    *out_off = p;
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+/* --------------------------------------------------------------------------
+ * Intuitive Text Objects (iw/aw, iW/aW, ip/ap, pairs, quotes)
+ * -------------------------------------------------------------------------- */
+
+static bool is_textobj_action(mag_action act) {
+    return act >= MAG_ACT_OBJ_INNER_WORD && act <= MAG_ACT_OBJ_AROUND_BQUOTE;
+}
+
+static bool textobj_word_range(const ec_doc *doc, size_t off, bool bigword,
+                               bool around, ec_range *out) {
+    size_t total = ec_doc_byte_len(doc);
+    if (total == 0 || off >= total) {
+        return false;
+    }
+
+    size_t s = off;
+    size_t e = off;
+    if (bigword) {
+        bool ws = is_ws_byte(doc_byte_at(doc, off));
+        while (s > 0 && is_ws_byte(doc_byte_at(doc, s - 1)) == ws) {
+            s--;
+        }
+        while (e < total && is_ws_byte(doc_byte_at(doc, e)) == ws) {
+            e++;
+        }
+    } else {
+        int cls = char_class(doc_byte_at(doc, off));
+        while (s > 0 && char_class(doc_byte_at(doc, s - 1)) == cls) {
+            s--;
+        }
+        while (e < total && char_class(doc_byte_at(doc, e)) == cls) {
+            e++;
+        }
+    }
+
+    if (around) {
+        size_t e2 = e;
+        while (e2 < total && is_blank_byte(doc_byte_at(doc, e2))) {
+            e2++;
+        }
+        if (e2 > e) {
+            e = e2;
+        } else {
+            while (s > 0 && is_blank_byte(doc_byte_at(doc, s - 1))) {
+                s--;
+            }
+        }
+    }
+
+    out->start = s;
+    out->end = e;
+    return e > s;
+}
+
+static bool textobj_para_range(const ec_doc *doc, size_t off, bool around,
+                               ec_range *out) {
+    ec_pos pos;
+    if (ec_doc_byte_to_pos(doc, off, &pos) != EC_OK) {
+        return false;
+    }
+    size_t lines = ec_doc_line_count(doc);
+    bool blank = line_is_blank(doc, pos.line);
+    size_t first = pos.line;
+    size_t last = pos.line;
+
+    while (first > 0 && line_is_blank(doc, first - 1) == blank) {
+        first--;
+    }
+    while (last + 1 < lines && line_is_blank(doc, last + 1) == blank) {
+        last++;
+    }
+
+    if (around && !blank) {
+        size_t after = last;
+        while (after + 1 < lines && line_is_blank(doc, after + 1)) {
+            after++;
+        }
+        if (after > last) {
+            last = after;
+        } else {
+            while (first > 0 && line_is_blank(doc, first - 1)) {
+                first--;
+            }
+        }
+    }
+
+    ec_range lr_first;
+    ec_range lr_last;
+    if (ec_doc_line_range(doc, first, true, &lr_first) != EC_OK ||
+        ec_doc_line_range(doc, last, true, &lr_last) != EC_OK) {
+        return false;
+    }
+    out->start = lr_first.start;
+    out->end = lr_last.end;
+    return out->end >= out->start;
+}
+
+static bool textobj_pair_range(const ec_doc *doc, size_t off,
+                               unsigned char open_ch, unsigned char close_ch,
+                               bool around, ec_range *out) {
+    size_t total = ec_doc_byte_len(doc);
+    if (total == 0) {
+        return false;
+    }
+    if (off >= total) {
+        off = total - 1;
+    }
+
+    /* Find enclosing opening delimiter scanning backward with nesting depth. */
+    size_t open_pos = 0;
+    bool found_open = false;
+    int depth = 0;
+
+    if (doc_byte_at(doc, off) == open_ch) {
+        open_pos = off;
+        found_open = true;
+    } else {
+        size_t p = off;
+        if (doc_byte_at(doc, p) == close_ch && p > 0) {
+            p--;
+        }
+        for (;;) {
+            unsigned char c = doc_byte_at(doc, p);
+            if (c == close_ch && p != off) {
+                depth++;
+            } else if (c == open_ch) {
+                if (depth == 0) {
+                    open_pos = p;
+                    found_open = true;
+                    break;
+                }
+                depth--;
+            }
+            if (p == 0) {
+                break;
+            }
+            p--;
+        }
+    }
+
+    /* If not inside a pair, look forward on the current line for the next one! */
+    if (!found_open) {
+        ec_pos pos;
+        ec_range lr;
+        if (ec_doc_byte_to_pos(doc, off, &pos) == EC_OK &&
+            ec_doc_line_range(doc, pos.line, false, &lr) == EC_OK) {
+            for (size_t p = off; p < lr.end; p++) {
+                if (doc_byte_at(doc, p) == open_ch) {
+                    open_pos = p;
+                    found_open = true;
+                    break;
+                }
+            }
+        }
+    }
+    if (!found_open) {
+        return false;
+    }
+
+    /* Scan forward from open_pos to find matching close_ch. */
+    depth = 0;
+    for (size_t p = open_pos; p < total; p++) {
+        unsigned char c = doc_byte_at(doc, p);
+        if (c == open_ch) {
+            depth++;
+        } else if (c == close_ch) {
+            depth--;
+            if (depth == 0) {
+                out->start = around ? open_pos : open_pos + 1;
+                out->end = around ? p + 1 : p;
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+static bool textobj_quote_range(const ec_doc *doc, size_t off, unsigned char q,
+                                bool around, ec_range *out) {
+    ec_pos pos;
+    ec_range lr;
+    if (ec_doc_byte_to_pos(doc, off, &pos) != EC_OK ||
+        ec_doc_line_range(doc, pos.line, false, &lr) != EC_OK) {
+        return false;
+    }
+
+    /* Collect unescaped quote positions on the current line. */
+    size_t quotes[128];
+    size_t qcount = 0;
+    for (size_t p = lr.start; p < lr.end && qcount < 128; p++) {
+        unsigned char c = doc_byte_at(doc, p);
+        if (c == '\\' && p + 1 < lr.end) {
+            p++;
+            continue;
+        }
+        if (c == q) {
+            quotes[qcount++] = p;
+        }
+    }
+    if (qcount < 2) {
+        return false;
+    }
+
+    /* Prefer the pair containing cursor; otherwise first pair ahead on line. */
+    for (size_t i = 0; i + 1 < qcount; i += 2) {
+        size_t s = quotes[i];
+        size_t e = quotes[i + 1];
+        if ((off >= s && off <= e) || s >= off) {
+            out->start = around ? s : s + 1;
+            out->end = around ? e + 1 : e;
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool compute_textobj_range(const ec_doc *doc, size_t off, mag_action act,
+                                  ec_range *out, bool *out_linewise) {
+    *out_linewise = false;
+    switch (act) {
+    case MAG_ACT_OBJ_INNER_WORD:
+        return textobj_word_range(doc, off, false, false, out);
+    case MAG_ACT_OBJ_AROUND_WORD:
+        return textobj_word_range(doc, off, false, true, out);
+    case MAG_ACT_OBJ_INNER_BIGWORD:
+        return textobj_word_range(doc, off, true, false, out);
+    case MAG_ACT_OBJ_AROUND_BIGWORD:
+        return textobj_word_range(doc, off, true, true, out);
+    case MAG_ACT_OBJ_INNER_PARA:
+        *out_linewise = true;
+        return textobj_para_range(doc, off, false, out);
+    case MAG_ACT_OBJ_AROUND_PARA:
+        *out_linewise = true;
+        return textobj_para_range(doc, off, true, out);
+    case MAG_ACT_OBJ_INNER_PAREN:
+        return textobj_pair_range(doc, off, '(', ')', false, out);
+    case MAG_ACT_OBJ_AROUND_PAREN:
+        return textobj_pair_range(doc, off, '(', ')', true, out);
+    case MAG_ACT_OBJ_INNER_BRACKET:
+        return textobj_pair_range(doc, off, '[', ']', false, out);
+    case MAG_ACT_OBJ_AROUND_BRACKET:
+        return textobj_pair_range(doc, off, '[', ']', true, out);
+    case MAG_ACT_OBJ_INNER_BRACE:
+        return textobj_pair_range(doc, off, '{', '}', false, out);
+    case MAG_ACT_OBJ_AROUND_BRACE:
+        return textobj_pair_range(doc, off, '{', '}', true, out);
+    case MAG_ACT_OBJ_INNER_ANGLE:
+        return textobj_pair_range(doc, off, '<', '>', false, out);
+    case MAG_ACT_OBJ_AROUND_ANGLE:
+        return textobj_pair_range(doc, off, '<', '>', true, out);
+    case MAG_ACT_OBJ_INNER_DQUOTE:
+        return textobj_quote_range(doc, off, '"', false, out);
+    case MAG_ACT_OBJ_AROUND_DQUOTE:
+        return textobj_quote_range(doc, off, '"', true, out);
+    case MAG_ACT_OBJ_INNER_SQUOTE:
+        return textobj_quote_range(doc, off, '\'', false, out);
+    case MAG_ACT_OBJ_AROUND_SQUOTE:
+        return textobj_quote_range(doc, off, '\'', true, out);
+    case MAG_ACT_OBJ_INNER_BQUOTE:
+        return textobj_quote_range(doc, off, '`', false, out);
+    case MAG_ACT_OBJ_AROUND_BQUOTE:
+        return textobj_quote_range(doc, off, '`', true, out);
+    default:
+        return false;
+    }
+}
+
 static bool motion_find_char(const ec_doc *doc, size_t off, mag_char_wait kind,
                              uint32_t target_cp, size_t count,
                              size_t *out_off) {
@@ -745,6 +1236,15 @@ static bool is_motion_action(mag_action act) {
     case MAG_ACT_WORD_NEXT:
     case MAG_ACT_WORD_PREV:
     case MAG_ACT_WORD_END:
+    case MAG_ACT_BIGWORD_NEXT:
+    case MAG_ACT_BIGWORD_PREV:
+    case MAG_ACT_BIGWORD_END:
+    case MAG_ACT_PARA_PREV:
+    case MAG_ACT_PARA_NEXT:
+    case MAG_ACT_MATCH_BRACKET:
+    case MAG_ACT_VIEW_TOP:
+    case MAG_ACT_VIEW_MID:
+    case MAG_ACT_VIEW_BOT:
     case MAG_ACT_LINE_START:
     case MAG_ACT_LINE_FIRST_NONBLANK:
     case MAG_ACT_LINE_END:
@@ -801,6 +1301,49 @@ static bool compute_motion_target(mag_editor *ed, mag_action act, size_t count,
         *out_target = motion_word_end(buf->doc, head, count);
         *out_inclusive = true;
         return true;
+    case MAG_ACT_BIGWORD_NEXT:
+        *out_target = motion_bigword_next(buf->doc, head, count);
+        return true;
+    case MAG_ACT_BIGWORD_PREV:
+        *out_target = motion_bigword_prev(buf->doc, head, count);
+        return true;
+    case MAG_ACT_BIGWORD_END:
+        *out_target = motion_bigword_end(buf->doc, head, count);
+        *out_inclusive = true;
+        return true;
+    case MAG_ACT_PARA_PREV:
+        *out_target = motion_paragraph(buf->doc, head, -1, count);
+        *out_linewise = for_operator;
+        return true;
+    case MAG_ACT_PARA_NEXT:
+        *out_target = motion_paragraph(buf->doc, head, 1, count);
+        *out_linewise = for_operator;
+        return true;
+    case MAG_ACT_MATCH_BRACKET: {
+        size_t match = head;
+        if (!motion_match_bracket(buf->doc, head, &match)) {
+            return false;
+        }
+        *out_target = match;
+        *out_inclusive = true;
+        return true;
+    }
+    case MAG_ACT_VIEW_TOP:
+    case MAG_ACT_VIEW_MID:
+    case MAG_ACT_VIEW_BOT: {
+        ec_range vis = ec_view_visible_lines(buf->view);
+        size_t target_line = vis.start;
+        if (act == MAG_ACT_VIEW_MID && vis.end > vis.start) {
+            target_line = vis.start + (vis.end - vis.start - 1) / 2;
+        } else if (act == MAG_ACT_VIEW_BOT && vis.end > vis.start) {
+            target_line = vis.end - 1;
+        }
+        ec_range lr;
+        (void)ec_doc_line_range(buf->doc, target_line, false, &lr);
+        *out_target = lr.start;
+        *out_linewise = for_operator;
+        return true;
+    }
     case MAG_ACT_LINE_START:
         *out_target = motion_line_start(buf->doc, head);
         return true;
@@ -1042,6 +1585,31 @@ static void execute_action(mag_editor *ed, mag_action act) {
         if (compute_motion_target(ed, act, count, ed->pending_op != MAG_OP_NONE,
                                   &target, &inclusive, &linewise)) {
             finish_motion_or_op(ed, target, inclusive, linewise);
+        } else {
+            reset_pending(ed);
+        }
+        return;
+    }
+
+    /* Text object dispatch (works in Select mode and with pending d/c/y). */
+    if (is_textobj_action(act)) {
+        ec_range r;
+        bool linewise = false;
+        if (compute_textobj_range(buf->doc, head, act, &r, &linewise)) {
+            if (ed->pending_op != MAG_OP_NONE) {
+                mag_operator op = ed->pending_op;
+                reset_pending(ed);
+                apply_operator_range(ed, op, r, linewise);
+            } else {
+                ed->mode = MAG_MODE_SELECT;
+                ed->select_linewise = linewise;
+                size_t end_inc =
+                    r.end > r.start ? ec_doc_prev_char(buf->doc, r.end)
+                                    : r.start;
+                (void)ec_sel_set_single(buf->sel, r.start, end_inc);
+                reset_pending(ed);
+                editor_ensure_cursor_visible(ed);
+            }
         } else {
             reset_pending(ed);
         }
@@ -1291,6 +1859,24 @@ static void execute_action(mag_editor *ed, mag_action act) {
     case MAG_ACT_SEARCH_PREV:
         search_jump(ed, false, false);
         break;
+    case MAG_ACT_SEARCH_WORD_FWD:
+    case MAG_ACT_SEARCH_WORD_BWD: {
+        ec_range wr;
+        if (textobj_word_range(buf->doc, head, false, false, &wr) &&
+            wr.end > wr.start && is_word_byte(doc_byte_at(buf->doc, wr.start))) {
+            size_t wlen = wr.end - wr.start;
+            char *word = (char *)malloc(wlen + 1);
+            if (word != NULL) {
+                (void)ec_doc_copy(buf->doc, wr.start, word, wlen);
+                word[wlen] = '\0';
+                free(ed->search_query);
+                ed->search_query = word;
+                update_search_marks(ed, ed->search_query);
+                search_jump(ed, act == MAG_ACT_SEARCH_WORD_FWD, false);
+            }
+        }
+        break;
+    }
     case MAG_ACT_PROMPT_PIPE_FILTER:
         enter_prompt(ed, MAG_PROMPT_PIPE_FILTER);
         return;
@@ -1631,11 +2217,16 @@ static void handle_modal_key(mag_editor *ed, mag_key key) {
     ed->pending_keys[ed->pending_len++] = key;
 
     mag_binding bind;
-    mag_km_match m = mag_keymap_lookup(ed->keymap, ed->mode, ed->pending_keys,
-                                       ed->pending_len, &bind, NULL);
+    mag_km_match m = MAG_KM_NOMATCH;
 
-    /* Select mode falls back to Normal mode keymap when not overridden. */
-    if (m == MAG_KM_NOMATCH && ed->mode == MAG_MODE_SELECT) {
+    /* In Select mode or Operator-pending (d/c/y), check Select keymap first
+     * so 'i' ("inside") and 'a' ("around") text objects & which-key work
+     * uniformly, then fall back to Normal mode motions. */
+    if (ed->mode == MAG_MODE_SELECT || ed->pending_op != MAG_OP_NONE) {
+        m = mag_keymap_lookup(ed->keymap, MAG_MODE_SELECT, ed->pending_keys,
+                              ed->pending_len, &bind, NULL);
+    }
+    if (m == MAG_KM_NOMATCH) {
         m = mag_keymap_lookup(ed->keymap, MAG_MODE_NORMAL, ed->pending_keys,
                               ed->pending_len, &bind, NULL);
     }
@@ -1885,6 +2476,24 @@ void mag_editor_register_default_keymaps(mag_editor *ed) {
     (void)mag_keymap_bind_action(km, N, "w", MAG_ACT_WORD_NEXT, "next word");
     (void)mag_keymap_bind_action(km, N, "b", MAG_ACT_WORD_PREV, "prev word");
     (void)mag_keymap_bind_action(km, N, "e", MAG_ACT_WORD_END, "word end");
+    (void)mag_keymap_bind_action(km, N, "W", MAG_ACT_BIGWORD_NEXT, "next WORD");
+    (void)mag_keymap_bind_action(km, N, "B", MAG_ACT_BIGWORD_PREV, "prev WORD");
+    (void)mag_keymap_bind_action(km, N, "E", MAG_ACT_BIGWORD_END, "WORD end");
+    (void)mag_keymap_bind_action(km, N, "{", MAG_ACT_PARA_PREV,
+                                 "prev paragraph");
+    (void)mag_keymap_bind_action(km, N, "}", MAG_ACT_PARA_NEXT,
+                                 "next paragraph");
+    (void)mag_keymap_bind_action(km, N, "%", MAG_ACT_MATCH_BRACKET,
+                                 "matching bracket");
+    (void)mag_keymap_bind_action(km, N, "H", MAG_ACT_VIEW_TOP, "viewport top");
+    (void)mag_keymap_bind_action(km, N, "M", MAG_ACT_VIEW_MID,
+                                 "viewport middle");
+    (void)mag_keymap_bind_action(km, N, "L", MAG_ACT_VIEW_BOT,
+                                 "viewport bottom");
+    (void)mag_keymap_bind_action(km, N, "*", MAG_ACT_SEARCH_WORD_FWD,
+                                 "search word fwd");
+    (void)mag_keymap_bind_action(km, N, "#", MAG_ACT_SEARCH_WORD_BWD,
+                                 "search word bwd");
     (void)mag_keymap_bind_action(km, N, "0", MAG_ACT_LINE_START, "line start");
     (void)mag_keymap_bind_action(km, N, "<Home>", MAG_ACT_LINE_START, "line start");
     (void)mag_keymap_bind_action(km, N, "^", MAG_ACT_LINE_FIRST_NONBLANK,
@@ -1985,6 +2594,70 @@ void mag_editor_register_default_keymaps(mag_editor *ed) {
     (void)mag_keymap_set_group_desc(km, N, "]", "next");
     (void)mag_keymap_bind_action(km, N, "[b", MAG_ACT_BUF_PREV, "prev buffer");
     (void)mag_keymap_bind_action(km, N, "]b", MAG_ACT_BUF_NEXT, "next buffer");
+
+    /* Text objects under 'i' (inside) and 'a' (around) in Select & operator-pending */
+    (void)mag_keymap_set_group_desc(km, S, "i", "inside");
+    (void)mag_keymap_set_group_desc(km, S, "a", "around");
+    (void)mag_keymap_bind_action(km, S, "iw", MAG_ACT_OBJ_INNER_WORD, "word");
+    (void)mag_keymap_bind_action(km, S, "aw", MAG_ACT_OBJ_AROUND_WORD, "word");
+    (void)mag_keymap_bind_action(km, S, "iW", MAG_ACT_OBJ_INNER_BIGWORD, "WORD");
+    (void)mag_keymap_bind_action(km, S, "aW", MAG_ACT_OBJ_AROUND_BIGWORD, "WORD");
+    (void)mag_keymap_bind_action(km, S, "ip", MAG_ACT_OBJ_INNER_PARA,
+                                 "paragraph");
+    (void)mag_keymap_bind_action(km, S, "ap", MAG_ACT_OBJ_AROUND_PARA,
+                                 "paragraph");
+    (void)mag_keymap_bind_action(km, S, "i(", MAG_ACT_OBJ_INNER_PAREN,
+                                 "( ) parens");
+    (void)mag_keymap_bind_action(km, S, "i)", MAG_ACT_OBJ_INNER_PAREN,
+                                 "( ) parens");
+    (void)mag_keymap_bind_action(km, S, "ib", MAG_ACT_OBJ_INNER_PAREN,
+                                 "( ) parens");
+    (void)mag_keymap_bind_action(km, S, "a(", MAG_ACT_OBJ_AROUND_PAREN,
+                                 "( ) parens");
+    (void)mag_keymap_bind_action(km, S, "a)", MAG_ACT_OBJ_AROUND_PAREN,
+                                 "( ) parens");
+    (void)mag_keymap_bind_action(km, S, "ab", MAG_ACT_OBJ_AROUND_PAREN,
+                                 "( ) parens");
+    (void)mag_keymap_bind_action(km, S, "i[", MAG_ACT_OBJ_INNER_BRACKET,
+                                 "[ ] brackets");
+    (void)mag_keymap_bind_action(km, S, "i]", MAG_ACT_OBJ_INNER_BRACKET,
+                                 "[ ] brackets");
+    (void)mag_keymap_bind_action(km, S, "a[", MAG_ACT_OBJ_AROUND_BRACKET,
+                                 "[ ] brackets");
+    (void)mag_keymap_bind_action(km, S, "a]", MAG_ACT_OBJ_AROUND_BRACKET,
+                                 "[ ] brackets");
+    (void)mag_keymap_bind_action(km, S, "i{", MAG_ACT_OBJ_INNER_BRACE,
+                                 "{ } braces");
+    (void)mag_keymap_bind_action(km, S, "i}", MAG_ACT_OBJ_INNER_BRACE,
+                                 "{ } braces");
+    (void)mag_keymap_bind_action(km, S, "iB", MAG_ACT_OBJ_INNER_BRACE,
+                                 "{ } braces");
+    (void)mag_keymap_bind_action(km, S, "a{", MAG_ACT_OBJ_AROUND_BRACE,
+                                 "{ } braces");
+    (void)mag_keymap_bind_action(km, S, "a}", MAG_ACT_OBJ_AROUND_BRACE,
+                                 "{ } braces");
+    (void)mag_keymap_bind_action(km, S, "aB", MAG_ACT_OBJ_AROUND_BRACE,
+                                 "{ } braces");
+    (void)mag_keymap_bind_action(km, S, "i<lt>", MAG_ACT_OBJ_INNER_ANGLE,
+                                 "< > angle");
+    (void)mag_keymap_bind_action(km, S, "i>", MAG_ACT_OBJ_INNER_ANGLE,
+                                 "< > angle");
+    (void)mag_keymap_bind_action(km, S, "a<lt>", MAG_ACT_OBJ_AROUND_ANGLE,
+                                 "< > angle");
+    (void)mag_keymap_bind_action(km, S, "a>", MAG_ACT_OBJ_AROUND_ANGLE,
+                                 "< > angle");
+    (void)mag_keymap_bind_action(km, S, "i\"", MAG_ACT_OBJ_INNER_DQUOTE,
+                                 "\" \" quotes");
+    (void)mag_keymap_bind_action(km, S, "a\"", MAG_ACT_OBJ_AROUND_DQUOTE,
+                                 "\" \" quotes");
+    (void)mag_keymap_bind_action(km, S, "i'", MAG_ACT_OBJ_INNER_SQUOTE,
+                                 "' ' quotes");
+    (void)mag_keymap_bind_action(km, S, "a'", MAG_ACT_OBJ_AROUND_SQUOTE,
+                                 "' ' quotes");
+    (void)mag_keymap_bind_action(km, S, "i`", MAG_ACT_OBJ_INNER_BQUOTE,
+                                 "` ` backticks");
+    (void)mag_keymap_bind_action(km, S, "a`", MAG_ACT_OBJ_AROUND_BQUOTE,
+                                 "` ` backticks");
 
     /* Ergonomic Space leader hub */
     (void)mag_keymap_set_group_desc(km, N, "<Space>", "leader");
@@ -2095,14 +2768,27 @@ size_t mag_editor_which_key(const mag_editor *ed,
     if (ed == NULL || ed->pending_len == 0) {
         return 0;
     }
-    mag_mode lookup_mode =
-        (ed->mode == MAG_MODE_SELECT) ? MAG_MODE_NORMAL : ed->mode;
+    if (ed->mode == MAG_MODE_SELECT || ed->pending_op != MAG_OP_NONE) {
+        const char *stitle = NULL;
+        size_t scnt = mag_keymap_which_key(ed->keymap, MAG_MODE_SELECT,
+                                           ed->pending_keys, ed->pending_len,
+                                           out_entries, cap);
+        if (scnt > 0) {
+            (void)mag_keymap_lookup(ed->keymap, MAG_MODE_SELECT,
+                                    ed->pending_keys, ed->pending_len, NULL,
+                                    &stitle);
+            if (out_title != NULL) {
+                *out_title = stitle;
+            }
+            return scnt;
+        }
+    }
     const char *title = NULL;
-    (void)mag_keymap_lookup(ed->keymap, lookup_mode, ed->pending_keys,
+    (void)mag_keymap_lookup(ed->keymap, MAG_MODE_NORMAL, ed->pending_keys,
                             ed->pending_len, NULL, &title);
     if (out_title != NULL) {
         *out_title = title;
     }
-    return mag_keymap_which_key(ed->keymap, lookup_mode, ed->pending_keys,
+    return mag_keymap_which_key(ed->keymap, MAG_MODE_NORMAL, ed->pending_keys,
                                 ed->pending_len, out_entries, cap);
 }

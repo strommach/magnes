@@ -84,7 +84,7 @@ MAG_TEST(kakoune_line_select_and_multi_cursor) {
     free(text);
 
     /* Multi-cursor <C-n> selects word, adds next match, and replaces both! */
-    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "ggxddxddxddxdd"), MAG_OK);
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "ggxxxxd"), MAG_OK);
     MAG_ASSERT_EQ_INT(
         mag_editor_feed_keys(ed, "ifoo bar foo baz<Esc>gh<C-n><C-n>cqux<Esc>"),
         MAG_OK);
@@ -147,9 +147,71 @@ MAG_TEST(find_char_search_which_key_and_ex_commands) {
     (void)unlink(path);
 }
 
+MAG_TEST(motions_and_which_key_text_objects) {
+    mag_editor *ed = mag_editor_create(80, 24);
+    MAG_ASSERT(ed != NULL);
+
+    /* Text objects: diw, ci", di(, da{, viw, plus live which-key on 'di'. */
+    MAG_ASSERT_EQ_INT(
+        mag_editor_feed_keys(
+            ed, "ifn(\"hello \\\"world\\\"\", (a + (b * c))) { ok }<Esc>gg"),
+        MAG_OK);
+
+    /* Pressing 'di' surfaces the "inside" which-key menu automatically! */
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "di"), MAG_OK);
+    mag_which_key_entry wk[32];
+    const char *title = NULL;
+    size_t wk_cnt = mag_editor_which_key(ed, wk, 32, &title);
+    MAG_ASSERT(wk_cnt >= 10);
+    MAG_ASSERT_STR_EQ(title, "inside");
+
+    /* Complete 'di"' -> deletes inside double quotes (handles escaped \"). */
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "\""), MAG_OK);
+    char *text = copy_doc_str(ed);
+    MAG_ASSERT_STR_EQ(text, "fn(\"\", (a + (b * c))) { ok }");
+    free(text);
+
+    /* Jump to nested '(' via f( and change inner parens with ci(. */
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "ghf(f(ci(42<Esc>"), MAG_OK);
+    text = copy_doc_str(ed);
+    MAG_ASSERT_STR_EQ(text, "fn(\"\", (42)) { ok }");
+    free(text);
+
+    /* Delete around braces with da{. */
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "f{da{"), MAG_OK);
+    text = copy_doc_str(ed);
+    MAG_ASSERT_STR_EQ(text, "fn(\"\", (42)) ");
+    free(text);
+
+    /* Matching bracket '%' jumps between outer '(' and ')'. */
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "ghf(%"), MAG_OK);
+    mag_buffer *buf = mag_editor_current_buf(ed);
+    MAG_ASSERT_EQ_SIZE(ec_sel_get(buf->sel, 0).head, 11); /* matching ')' */
+
+    /* WORD motion 'W', paragraph '}', and word search '*' / '#'. */
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "ggdd"), MAG_OK);
+    MAG_ASSERT_EQ_INT(
+        mag_editor_feed_keys(
+            ed, "ifoo->bar baz<CR>foo->bar<CR><CR>para2 word<Esc>gg"),
+        MAG_OK);
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "W"), MAG_OK);
+    MAG_ASSERT_EQ_SIZE(ec_sel_get(buf->sel, 0).head, 9); /* 'b' of baz */
+
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "gg*"), MAG_OK);
+    MAG_ASSERT_EQ_SIZE(ec_sel_get(buf->sel, 0).head, 13); /* second 'foo' */
+
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "gg}jdiw"), MAG_OK);
+    text = copy_doc_str(ed);
+    MAG_ASSERT_STR_EQ(text, "foo->bar baz\nfoo->bar\n\n word");
+    free(text);
+
+    mag_editor_destroy(ed);
+}
+
 int main(void) {
     MAG_RUN_TEST(insert_undo_redo_and_ergonomic_motions);
     MAG_RUN_TEST(kakoune_line_select_and_multi_cursor);
     MAG_RUN_TEST(find_char_search_which_key_and_ex_commands);
+    MAG_RUN_TEST(motions_and_which_key_text_objects);
     MAG_TEST_SUMMARY();
 }
