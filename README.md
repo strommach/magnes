@@ -17,16 +17,22 @@ Requires a C99 compiler (`clang` or `gcc`), `make` (or `cmake`), and `luajit` (d
 ### Make
 
 ```sh
-make            # Build build/mag
-make test       # Build and run all unit and integration tests
-make san        # Run all tests under AddressSanitizer + UndefinedBehaviorSanitizer
-make clean      # Remove build artifacts
+make                          # Build debug binary (build/mag)
+make release                  # Build optimized release binary (build/release/mag)
+make install PREFIX=~/.local  # Build release & install mag + runtime script
+make uninstall PREFIX=~/.local
+make test                     # Build and run all unit and integration tests
+make san                      # Run all tests under AddressSanitizer + UndefinedBehaviorSanitizer
+make clean                    # Remove build artifacts
 ```
 
 ### CMake
 
 ```sh
-cmake -B build-cmake && cmake --build build-cmake && ctest --test-dir build-cmake --output-on-failure
+cmake -B build-cmake -DCMAKE_BUILD_TYPE=Release
+cmake --build build-cmake
+ctest --test-dir build-cmake --output-on-failure
+cmake --install build-cmake --prefix ~/.local
 ```
 
 ### Usage
@@ -42,13 +48,16 @@ cmake -B build-cmake && cmake --build build-cmake && ctest --test-dir build-cmak
 
 | Keys | Action |
 | :--- | :--- |
-| `h`/`j`/`k`/`l`, `w`/`b`/`e`, `f`/`F`/`t`/`T` | Core motions |
+| `h`/`j`/`k`/`l`, `w`/`b`/`e`, `W`/`B`/`E`, `f`/`F`/`t`/`T` | Core word, WORD, and inline char motions |
+| `{`/`}`, `%`, `*`/`#`, `H`/`M`/`L` | Paragraphs, matching brackets, word search, viewport top/mid/bottom |
 | `gh` / `gs` / `gl` / `gg` / `ge` | Goto line start, first non-blank, line end, file top, file end (`g` shows `which-key`) |
+| `iw`/`aw`, `iW`/`aW`, `ip`/`ap`, `i(`/`i[`/`i{`/`i<`/`i"`/`i'`/`` i` `` | Intuitive text objects with `d`/`c`/`y`/`v` (`di`/`da`/`vi`/`va` show `which-key`) |
 | `u` / `U` (or `<C-r>`) | Undo / Redo |
 | `Y` / `D` / `C` | Yank / Delete / Change to end of line |
 | `v` / `V` / `x` | Char select / Line select / Kakoune line-extending select |
 | `<C-n>` | Select word under cursor, then add next match cursor |
 | `\|cmd<CR>` / `!cmd<CR>` / `<M-\|>cmd<CR>` | Filter selection(s) / Insert stdout / Run to status or `*shell*` |
+| `:!<cmd>`, `:make [args]`, `:<PATH-cmd>` | Run arbitrary shell commands (e.g. `:make`, `:cc main.c -o main && ./main`) and view output |
 | `<Space>f` / `<Space>/` / `<Space>b` | File finder (`rg`+`fzf`) / Live grep / MRU buffer switcher (`<C-d>` closes) |
 | `<Space><Space>`, `[b`, `]b` | Alternate / previous / next buffer |
 | `<Space>w` / `<Space>q` | Save / Quit |

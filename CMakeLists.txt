@@ -5,6 +5,8 @@ set(CMAKE_C_STANDARD 99)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
 
+include(GNUInstallDirs)
+
 option(MAGNES_BUILD_TESTS "Build magnes unit and integration tests" ON)
 option(MAGNES_ENABLE_SANITIZERS "Enable ASan and UBSan" OFF)
 
@@ -69,6 +71,9 @@ list(REMOVE_ITEM MAGNES_LIB_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/main.c")
 
 add_library(magnes_core STATIC ${MAGNES_LIB_SOURCES})
 target_include_directories(magnes_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_definitions(magnes_core PRIVATE
+    MAG_RUNTIME_DIR="${CMAKE_INSTALL_FULL_DATADIR}/magnes/runtime"
+)
 target_link_libraries(magnes_core PUBLIC editcore ${MAGNES_LUA_TARGET})
 if(UNIX AND NOT APPLE)
     target_link_libraries(magnes_core PUBLIC m dl)
@@ -78,6 +83,10 @@ magnes_configure_target(magnes_core)
 add_executable(mag "${CMAKE_CURRENT_SOURCE_DIR}/src/main.c")
 target_link_libraries(mag PRIVATE magnes_core)
 magnes_configure_target(mag)
+
+install(TARGETS mag RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/runtime/default_init.lua"
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/magnes/runtime")
 
 if(MAGNES_BUILD_TESTS)
     enable_testing()

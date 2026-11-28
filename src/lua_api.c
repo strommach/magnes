@@ -767,7 +767,7 @@ mag_status mag_lua_load_default_configs(mag_lua *ml) {
         return MAG_ERR_INVALID_ARG;
     }
 
-    /* 1. Optional runtime default script ($MAGNES_RUNTIME or ./runtime). */
+    /* 1. Optional runtime default script ($MAGNES_RUNTIME, ./runtime, or installed). */
     const char *rt_dir = getenv("MAGNES_RUNTIME");
     char path_buf[1024];
     if (rt_dir != NULL && rt_dir[0] != '\0') {
@@ -778,6 +778,15 @@ mag_status mag_lua_load_default_configs(mag_lua *ml) {
     } else if (access("runtime/default_init.lua", R_OK) == 0) {
         (void)mag_lua_load_file(ml, "runtime/default_init.lua");
     }
+#ifdef MAG_RUNTIME_DIR
+    else {
+        snprintf(path_buf, sizeof(path_buf), "%s/default_init.lua",
+                 MAG_RUNTIME_DIR);
+        if (access(path_buf, R_OK) == 0) {
+            (void)mag_lua_load_file(ml, path_buf);
+        }
+    }
+#endif
 
     /* 2. User init.lua ($XDG_CONFIG_HOME/mag/init.lua or ~/.config/mag/init.lua). */
     const char *xdg = getenv("XDG_CONFIG_HOME");
