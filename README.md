@@ -8,7 +8,8 @@
 - **Ergonomic Modal UX:** Normal / Insert / Select / Command modes with built-in Kakoune-style floating `which-key` popups generated directly from the live keymap trie.
 - **Deadlock-Free Shell Pipes:** Kakoune-style `|cmd<CR>` (multi-cursor atomic filter), `!cmd<CR>` (insert stdout), and `<M-|>cmd<CR>` (run into statusline or `*shell*` scratch buffer) backed by non-blocking `poll()`.
 - **Fast Navigation:** Native `rg` + `fzf` integration for files (`<Space>f`), live grep (`<Space>/`), and MRU buffer switching/closing (`<Space>b`).
-- **Lightweight LuaJIT Config:** Configure keymaps, commands, and buffer helpers in `~/.config/mag/init.lua`.
+- **Lightweight Syntax Highlighting:** Out-of-the-box highlighting for C, C++, Java, Python, JS/TS, Odin, Go, Rust, C#, Ruby, and Lua with automatic on-demand `dlopen` Tree-sitter upgrade—see [docs/SYNTAX.md](docs/SYNTAX.md).
+- **Lightweight LuaJIT Config & Plugins:** Configure keymaps, commands, lifecycle events, extmarks, popups, and async subprocesses (LSP-ready) in `~/.config/mag/`.
 
 ## Building & Testing
 
