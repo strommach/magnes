@@ -74,7 +74,7 @@ MAG_TEST(pipe_multi_cursor_atomic_filter_and_error_rollback) {
 
     /* Non-zero exit code preserves buffer untouched and reports stderr. */
     MAG_ASSERT_EQ_INT(
-        mag_editor_feed_keys(ed, "x|echo boom >&2; exit 42<CR>"), MAG_OK);
+        mag_editor_feed_keys(ed, "X|echo boom >&2; exit 42<CR>"), MAG_OK);
     MAG_ASSERT(ed->status_is_error);
     MAG_ASSERT(strstr(ed->status_msg, "boom") != NULL);
     text = copy_doc_str(ed);

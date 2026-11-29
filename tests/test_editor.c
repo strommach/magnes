@@ -71,8 +71,8 @@ MAG_TEST(kakoune_line_select_and_multi_cursor) {
         mag_editor_feed_keys(ed, "ione<CR>two<CR>three<CR>four<Esc>gg"),
         MAG_OK);
 
-    /* x selects line 1, pressing x again extends to line 2, d deletes both. */
-    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "xxd"), MAG_OK);
+    /* X selects line 1, pressing X again extends to line 2, d deletes both. */
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "XXd"), MAG_OK);
     char *text = copy_doc_str(ed);
     MAG_ASSERT_STR_EQ(text, "three\nfour");
     free(text);
@@ -83,8 +83,14 @@ MAG_TEST(kakoune_line_select_and_multi_cursor) {
     MAG_ASSERT_STR_EQ(text, "three\none\ntwo\nfour");
     free(text);
 
+    /* Classic Vim 'x' deletes character under cursor (supports counts). */
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "gg2x"), MAG_OK);
+    text = copy_doc_str(ed);
+    MAG_ASSERT_STR_EQ(text, "ree\none\ntwo\nfour");
+    free(text);
+
     /* Multi-cursor <C-n> selects word, adds next match, and replaces both! */
-    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "ggxxxxd"), MAG_OK);
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "ggXXXXd"), MAG_OK);
     MAG_ASSERT_EQ_INT(
         mag_editor_feed_keys(ed, "ifoo bar foo baz<Esc>gh<C-n><C-n>cqux<Esc>"),
         MAG_OK);
@@ -255,7 +261,7 @@ MAG_TEST(first_class_multicursor_spawn_cycle_prune_and_edit) {
 
     /* m* spawns cursors on ALL occurrences of word under cursor, md drops primary,
      * ml drops last, and remaining matches edit atomically! */
-    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "ggxxxxd"), MAG_OK);
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "ggXXXXd"), MAG_OK);
     MAG_ASSERT_EQ_INT(
         mag_editor_feed_keys(ed, "ifoo x foo y foo z foo<Esc>gg"), MAG_OK);
     MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "m*"), MAG_OK);
@@ -317,7 +323,7 @@ MAG_TEST(multicursor_visual_select_text_objects_and_operators) {
     free(text);
 
     /* 4. 'ci"' across all 3 cursors, plus 'r' replace & 'D' delete to EOL! */
-    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "<Esc>ggxxxd"), MAG_OK);
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "<Esc>ggXXXd"), MAG_OK);
     MAG_ASSERT_EQ_INT(
         mag_editor_feed_keys(
             ed, "ia=\"old1\";<CR>b=\"old2\";<CR>c=\"old3\";<Esc>ggmjmj"),

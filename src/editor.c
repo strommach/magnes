@@ -3337,6 +3337,10 @@ void mag_editor_register_default_keymaps(mag_editor *ed) {
     (void)mag_keymap_bind_action(km, N, "d", MAG_ACT_OP_DELETE, "delete");
     (void)mag_keymap_bind_action(km, N, "c", MAG_ACT_OP_CHANGE, "change");
     (void)mag_keymap_bind_action(km, N, "y", MAG_ACT_OP_YANK, "yank");
+    (void)mag_keymap_bind_action(km, N, "x", MAG_ACT_DELETE_CHAR,
+                                 "delete char");
+    (void)mag_keymap_bind_action(km, S, "x", MAG_ACT_OP_DELETE,
+                                 "delete selection");
     (void)mag_keymap_bind_action(km, N, "<Del>", MAG_ACT_DELETE_CHAR,
                                  "delete char");
     (void)mag_keymap_bind_action(km, N, "D", MAG_ACT_DELETE_TO_EOL,
@@ -3357,7 +3361,7 @@ void mag_editor_register_default_keymaps(mag_editor *ed) {
                                  "select char");
     (void)mag_keymap_bind_action(km, N, "V", MAG_ACT_SELECT_LINE,
                                  "select line");
-    (void)mag_keymap_bind_action(km, N, "x", MAG_ACT_EXTEND_LINE,
+    (void)mag_keymap_bind_action(km, N, "X", MAG_ACT_EXTEND_LINE,
                                  "select/extend line");
     (void)mag_keymap_bind_action(km, N, "<C-n>", MAG_ACT_MULTI_NEXT,
                                  "add next match cursor");

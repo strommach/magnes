@@ -94,11 +94,11 @@ MAG_TEST(lua_default_runtime_script_and_pipe_integration) {
     MAG_ASSERT_EQ_INT(mag_lua_load_file(ml, "runtime/default_init.lua"),
                       MAG_OK);
 
-    /* Insert unsorted lines, select all 3 with xxx, run <Space>ps (sort)! */
+    /* Insert unsorted lines, select all 3 with XXX, run <Space>ps (sort)! */
     MAG_ASSERT_EQ_INT(
         mag_editor_feed_keys(ed, "icherry<CR>apple<CR>banana<CR><Esc>gg"),
         MAG_OK);
-    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "xxx<Space>ps"), MAG_OK);
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "XXX<Space>ps"), MAG_OK);
 
     char *text = copy_doc_str(ed);
     MAG_ASSERT_STR_EQ(text, "apple\nbanana\ncherry\n");

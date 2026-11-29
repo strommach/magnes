@@ -54,8 +54,8 @@ cmake --install build-cmake --prefix ~/.local
 | `gh` / `gs` / `gl` / `gg` / `ge` | Goto line start, first non-blank, line end, file top, file end (`g` shows `which-key`) |
 | `iw`/`aw`, `iW`/`aW`, `ip`/`ap`, `i(`/`i[`/`i{`/`i<`/`i"`/`i'`/`` i` `` | Intuitive text objects with `d`/`c`/`y`/`v` (`di`/`da`/`vi`/`va` show `which-key`) |
 | `u` / `U` (or `<C-r>`) | Undo / Redo |
-| `Y` / `D` / `C` | Yank / Delete / Change to end of line |
-| `v` / `V` / `x` | Char select / Line select / Kakoune line-extending select |
+| `x` / `Y` / `D` / `C` | Delete char (multi-cursor & count aware) / Yank / Delete / Change to EOL |
+| `v` / `V` / `X` | Char select / Line select / Kakoune line-extending select |
 | `<C-n>`, `<M-k>`/`<M-j>` (`<C-Up>`/`<C-Down>`) | Add next word match / add cursor above or below |
 | `m` (`mk`, `mj`, `m*`, `m/`, `mn`/`mp`, `m,`, `md`, `mf`, `ml`) | Multi-cursor hub (`which-key`): spawn, cycle main, keep primary, drop primary/first/last |
 | `\|cmd<CR>` / `!cmd<CR>` / `<M-\|>cmd<CR>` | Filter selection(s) / Insert stdout / Run to status or `*shell*` |
