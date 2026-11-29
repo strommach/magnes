@@ -932,44 +932,195 @@ static ec_range selection_byte_range(const ec_doc *doc, ec_cursor c,
     return r;
 }
 
-static void apply_operator_range(mag_editor *ed, mag_operator op, ec_range r,
-                                 bool linewise) {
-    mag_buffer *buf = mag_editor_current_buf(ed);
+static void sel_set_all_cursors(ec_sel_set *sel, const ec_cursor *cursors,
+                                size_t cnt, size_t primary_idx) {
+    if (sel == NULL || cursors == NULL || cnt == 0) {
+        return;
+    }
+    ec_cursor want = cursors[primary_idx < cnt ? primary_idx : 0];
+    (void)ec_sel_set_single(sel, cursors[0].anchor, cursors[0].head);
+    for (size_t i = 1; i < cnt; i++) {
+        (void)ec_sel_add(sel, cursors[i].anchor, cursors[i].head);
+    }
+    size_t fcnt = ec_sel_count(sel);
+    for (size_t i = 0; i < fcnt; i++) {
+        ec_cursor c = ec_sel_get(sel, i);
+        if (c.head == want.head && c.anchor == want.anchor) {
+            (void)ec_sel_set_primary(sel, i);
+            return;
+        }
+    }
+    for (size_t i = 0; i < fcnt; i++) {
+        if (ec_sel_get(sel, i).head == want.head) {
+            (void)ec_sel_set_primary(sel, i);
+            return;
+        }
+    }
+    if (primary_idx < fcnt) {
+        (void)ec_sel_set_primary(sel, primary_idx);
+    }
+}
+
+static void sel_collapse_anchors_keep_all(mag_buffer *buf) {
     if (buf == NULL) {
         return;
     }
-    if (r.end < r.start) {
-        size_t tmp = r.start;
-        r.start = r.end;
-        r.end = tmp;
+    size_t cnt = ec_sel_count(buf->sel);
+    if (cnt == 0) {
+        return;
     }
-    editor_yank_range(ed, buf->doc, r, linewise);
+    size_t old_primary = ec_sel_primary_index(buf->sel);
+    ec_cursor *collapsed = (ec_cursor *)calloc(cnt, sizeof(*collapsed));
+    if (collapsed == NULL) {
+        return;
+    }
+    for (size_t i = 0; i < cnt; i++) {
+        size_t h = clamp_normal_offset(buf->doc, ec_sel_get(buf->sel, i).head);
+        collapsed[i].anchor = h;
+        collapsed[i].head = h;
+    }
+    sel_set_all_cursors(buf->sel, collapsed, cnt, old_primary);
+    free(collapsed);
+}
 
-    if (op == MAG_OP_YANK) {
-        mag_editor_set_status(ed, false, "yanked %zu bytes", r.end - r.start);
+static int range_cmp_asc(const void *a, const void *b) {
+    const ec_range *ra = (const ec_range *)a;
+    const ec_range *rb = (const ec_range *)b;
+    if (ra->start < rb->start) {
+        return -1;
+    }
+    if (ra->start > rb->start) {
+        return 1;
+    }
+    if (ra->end < rb->end) {
+        return -1;
+    }
+    if (ra->end > rb->end) {
+        return 1;
+    }
+    return 0;
+}
+
+static void apply_operator_ranges(mag_editor *ed, mag_operator op,
+                                  const ec_range *in_ranges, size_t range_cnt,
+                                  size_t primary_idx, bool linewise) {
+    mag_buffer *buf = mag_editor_current_buf(ed);
+    if (buf == NULL || in_ranges == NULL || range_cnt == 0) {
         return;
     }
 
-    size_t len = r.end - r.start;
-    if (len > 0) {
-        if (op == MAG_OP_CHANGE && linewise &&
-            doc_byte_at(buf->doc, r.end - 1) == '\n') {
-            /* Keep trailing newline on linewise cc/change so line stays. */
+    size_t p_idx = primary_idx < range_cnt ? primary_idx : 0;
+    ec_range pr = in_ranges[p_idx];
+    if (pr.end < pr.start) {
+        size_t tmp = pr.start;
+        pr.start = pr.end;
+        pr.end = tmp;
+    }
+    editor_yank_range(ed, buf->doc, pr, linewise);
+
+    if (op == MAG_OP_YANK) {
+        if (ed->mode == MAG_MODE_SELECT) {
+            ed->mode = MAG_MODE_NORMAL;
+            ed->select_linewise = false;
+            sel_collapse_anchors_keep_all(buf);
+        }
+        if (range_cnt > 1) {
+            mag_editor_set_status(ed, false, "yanked %zu selections", range_cnt);
+        } else {
+            mag_editor_set_status(ed, false, "yanked %zu bytes",
+                                  pr.end - pr.start);
+        }
+        return;
+    }
+
+    /* Normalize, sort, and merge any overlapping ranges. */
+    ec_range *norm = (ec_range *)calloc(range_cnt, sizeof(*norm));
+    if (norm == NULL) {
+        return;
+    }
+    for (size_t i = 0; i < range_cnt; i++) {
+        norm[i] = in_ranges[i];
+        if (norm[i].end < norm[i].start) {
+            size_t tmp = norm[i].start;
+            norm[i].start = norm[i].end;
+            norm[i].end = tmp;
+        }
+    }
+    qsort(norm, range_cnt, sizeof(*norm), range_cmp_asc);
+
+    size_t mcnt = 0;
+    size_t primary_merged = 0;
+    for (size_t i = 0; i < range_cnt; i++) {
+        if (mcnt == 0 || norm[i].start > norm[mcnt - 1].end) {
+            norm[mcnt] = norm[i];
+            if (pr.start >= norm[mcnt].start && pr.start <= norm[mcnt].end) {
+                primary_merged = mcnt;
+            }
+            mcnt++;
+        } else {
+            if (norm[i].end > norm[mcnt - 1].end) {
+                norm[mcnt - 1].end = norm[i].end;
+            }
+            if (pr.start >= norm[mcnt - 1].start &&
+                pr.start <= norm[mcnt - 1].end) {
+                primary_merged = mcnt - 1;
+            }
+        }
+    }
+
+    /* Compute exact deletion lengths & post-edit cursor start offsets. */
+    size_t *del_lens = (size_t *)calloc(mcnt, sizeof(*del_lens));
+    ec_cursor *new_curs = (ec_cursor *)calloc(mcnt, sizeof(*new_curs));
+    if (del_lens == NULL || new_curs == NULL) {
+        free(del_lens);
+        free(new_curs);
+        free(norm);
+        return;
+    }
+
+    size_t cumulative_del = 0;
+    for (size_t i = 0; i < mcnt; i++) {
+        size_t len = norm[i].end - norm[i].start;
+        if (len > 0 && op == MAG_OP_CHANGE && linewise &&
+            doc_byte_at(buf->doc, norm[i].end - 1) == '\n') {
             len--;
         }
-        if (len > 0) {
-            (void)ec_doc_delete(buf->doc, r.start, len);
+        del_lens[i] = len;
+        size_t post_pos = norm[i].start - cumulative_del;
+        new_curs[i].anchor = post_pos;
+        new_curs[i].head = post_pos;
+        cumulative_del += len;
+    }
+
+    /* Delete back-to-front inside a single atomic transaction (1 undo). */
+    bool tx_started = (mcnt > 1) && !ec_doc_tx_active(buf->doc) &&
+                      (ec_doc_tx_begin(buf->doc) == EC_OK);
+    for (size_t i = mcnt; i > 0; i--) {
+        size_t idx = i - 1;
+        if (del_lens[idx] > 0) {
+            (void)ec_doc_delete(buf->doc, norm[idx].start, del_lens[idx]);
         }
+    }
+    if (tx_started) {
+        (void)ec_doc_tx_commit(buf->doc);
     }
 
     if (op == MAG_OP_CHANGE) {
         ed->mode = MAG_MODE_INSERT;
-        (void)ec_sel_set_single(buf->sel, r.start, r.start);
     } else {
         ed->mode = MAG_MODE_NORMAL;
-        size_t clamped = clamp_normal_offset(buf->doc, r.start);
-        (void)ec_sel_set_single(buf->sel, clamped, clamped);
+        for (size_t i = 0; i < mcnt; i++) {
+            size_t clamped = clamp_normal_offset(buf->doc, new_curs[i].head);
+            new_curs[i].anchor = clamped;
+            new_curs[i].head = clamped;
+        }
     }
+    ed->select_linewise = false;
+    sel_set_all_cursors(buf->sel, new_curs, mcnt, primary_merged);
+
+    free(del_lens);
+    free(new_curs);
+    free(norm);
     editor_ensure_cursor_visible(ed);
 }
 
@@ -979,34 +1130,50 @@ static void apply_operator_on_lines(mag_editor *ed, mag_operator op,
     if (buf == NULL) {
         return;
     }
-    ec_cursor cur = ec_sel_get(buf->sel, ec_sel_primary_index(buf->sel));
-    ec_pos pos;
-    if (ec_doc_byte_to_pos(buf->doc, cur.head, &pos) != EC_OK) {
-        return;
-    }
+    size_t sel_cnt = ec_sel_count(buf->sel);
+    size_t primary = ec_sel_primary_index(buf->sel);
     size_t total_lines = ec_doc_line_count(buf->doc);
-    size_t last_line =
-        (pos.line + count - 1 < total_lines) ? pos.line + count - 1
-                                             : total_lines - 1;
-    ec_range first_lr;
-    ec_range last_lr;
-    if (ec_doc_line_range(buf->doc, pos.line, true, &first_lr) != EC_OK ||
-        ec_doc_line_range(buf->doc, last_line, true, &last_lr) != EC_OK) {
+    size_t doc_len = ec_doc_byte_len(buf->doc);
+
+    ec_range *ranges = (ec_range *)calloc(sel_cnt, sizeof(*ranges));
+    if (ranges == NULL) {
         return;
     }
-    ec_range span;
-    span.start = first_lr.start;
-    span.end = last_lr.end;
-
-    /* Deleting the last line when there's a preceding newline removes it too. */
-    if (op == MAG_OP_DELETE && span.start > 0 &&
-        span.end == ec_doc_byte_len(buf->doc) &&
-        doc_byte_at(buf->doc, span.end - 1) != '\n' &&
-        doc_byte_at(buf->doc, span.start - 1) == '\n') {
-        span.start--;
+    size_t valid = 0;
+    size_t p_out = 0;
+    for (size_t i = 0; i < sel_cnt; i++) {
+        ec_cursor cur = ec_sel_get(buf->sel, i);
+        ec_pos pos;
+        if (ec_doc_byte_to_pos(buf->doc, cur.head, &pos) != EC_OK) {
+            continue;
+        }
+        size_t last_line = (pos.line + count - 1 < total_lines)
+                               ? pos.line + count - 1
+                               : total_lines - 1;
+        ec_range first_lr;
+        ec_range last_lr;
+        if (ec_doc_line_range(buf->doc, pos.line, true, &first_lr) != EC_OK ||
+            ec_doc_line_range(buf->doc, last_line, true, &last_lr) != EC_OK) {
+            continue;
+        }
+        ec_range span;
+        span.start = first_lr.start;
+        span.end = last_lr.end;
+        if (op == MAG_OP_DELETE && span.start > 0 && span.end == doc_len &&
+            doc_byte_at(buf->doc, span.end - 1) != '\n' &&
+            doc_byte_at(buf->doc, span.start - 1) == '\n') {
+            span.start--;
+        }
+        if (i == primary) {
+            p_out = valid;
+        }
+        ranges[valid++] = span;
     }
 
-    apply_operator_range(ed, op, span, true);
+    if (valid > 0) {
+        apply_operator_ranges(ed, op, ranges, valid, p_out, true);
+    }
+    free(ranges);
 }
 
 static void apply_operator_on_selection(mag_editor *ed, mag_operator op) {
@@ -1016,23 +1183,6 @@ static void apply_operator_on_selection(mag_editor *ed, mag_operator op) {
     }
     size_t sel_cnt = ec_sel_count(buf->sel);
     size_t primary = ec_sel_primary_index(buf->sel);
-    ec_cursor pcur = ec_sel_get(buf->sel, primary);
-    ec_range pr = selection_byte_range(buf->doc, pcur, ed->select_linewise);
-
-    if (sel_cnt == 1) {
-        apply_operator_range(ed, op, pr, ed->select_linewise);
-        ed->select_linewise = false;
-        return;
-    }
-
-    /* Multi-cursor operator: yank primary, then delete/change all atomically. */
-    editor_yank_range(ed, buf->doc, pr, ed->select_linewise);
-    if (op == MAG_OP_YANK) {
-        ed->mode = MAG_MODE_NORMAL;
-        ed->select_linewise = false;
-        return;
-    }
-
     ec_range *ranges = (ec_range *)calloc(sel_cnt, sizeof(*ranges));
     if (ranges == NULL) {
         return;
@@ -1041,37 +1191,9 @@ static void apply_operator_on_selection(mag_editor *ed, mag_operator op) {
         ranges[i] = selection_byte_range(buf->doc, ec_sel_get(buf->sel, i),
                                          ed->select_linewise);
     }
-
-    /* Apply deletions back-to-front inside a single atomic transaction. */
-    if (ec_doc_tx_begin(buf->doc) == EC_OK) {
-        for (size_t i = sel_cnt; i > 0; i--) {
-            ec_range r = ranges[i - 1];
-            if (r.end > r.start) {
-                (void)ec_doc_delete(buf->doc, r.start, r.end - r.start);
-            }
-        }
-        (void)ec_doc_tx_commit(buf->doc);
-    }
+    apply_operator_ranges(ed, op, ranges, sel_cnt, primary,
+                          ed->select_linewise);
     free(ranges);
-
-    /* Collapse each cursor to its start position. */
-    size_t new_cnt = ec_sel_count(buf->sel);
-    size_t *heads = (size_t *)calloc(new_cnt, sizeof(*heads));
-    if (heads != NULL) {
-        for (size_t i = 0; i < new_cnt; i++) {
-            ec_range cr = ec_cursor_range(ec_sel_get(buf->sel, i));
-            heads[i] = cr.start;
-        }
-        (void)ec_sel_set_single(buf->sel, heads[0], heads[0]);
-        for (size_t i = 1; i < new_cnt; i++) {
-            (void)ec_sel_add(buf->sel, heads[i], heads[i]);
-        }
-        free(heads);
-    }
-
-    ed->select_linewise = false;
-    ed->mode = (op == MAG_OP_CHANGE) ? MAG_MODE_INSERT : MAG_MODE_NORMAL;
-    editor_ensure_cursor_visible(ed);
 }
 
 /* --------------------------------------------------------------------------
@@ -1443,92 +1565,6 @@ static void mc_cycle_primary(mag_editor *ed, int dir) {
     mc_report_status(ed, buf);
 }
 
-static void mc_apply_motion_all(mag_editor *ed, mag_action act, size_t count) {
-    mag_buffer *buf = mag_editor_current_buf(ed);
-    if (buf == NULL) {
-        return;
-    }
-    size_t cnt = ec_sel_count(buf->sel);
-    size_t old_primary = ec_sel_primary_index(buf->sel);
-    bool keep_anchor = (ed->mode == MAG_MODE_SELECT);
-
-    ec_cursor *moved = (ec_cursor *)calloc(cnt, sizeof(*moved));
-    if (moved == NULL) {
-        return;
-    }
-
-    size_t primary_new_head = 0;
-    for (size_t i = 0; i < cnt; i++) {
-        ec_cursor c = ec_sel_get(buf->sel, i);
-        size_t next_head = c.head;
-        switch (act) {
-        case MAG_ACT_LEFT:
-            next_head = motion_left(buf->doc, c.head, count);
-            break;
-        case MAG_ACT_RIGHT:
-            next_head = motion_right(buf->doc, c.head, count, false);
-            break;
-        case MAG_ACT_DOWN:
-            next_head = motion_vertical(buf->doc, c.head, 1, count);
-            break;
-        case MAG_ACT_UP:
-            next_head = motion_vertical(buf->doc, c.head, -1, count);
-            break;
-        case MAG_ACT_WORD_NEXT:
-            next_head = motion_word_next(buf->doc, c.head, count);
-            break;
-        case MAG_ACT_WORD_PREV:
-            next_head = motion_word_prev(buf->doc, c.head, count);
-            break;
-        case MAG_ACT_WORD_END:
-            next_head = motion_word_end(buf->doc, c.head, count);
-            break;
-        case MAG_ACT_BIGWORD_NEXT:
-            next_head = motion_bigword_next(buf->doc, c.head, count);
-            break;
-        case MAG_ACT_BIGWORD_PREV:
-            next_head = motion_bigword_prev(buf->doc, c.head, count);
-            break;
-        case MAG_ACT_BIGWORD_END:
-            next_head = motion_bigword_end(buf->doc, c.head, count);
-            break;
-        case MAG_ACT_LINE_START:
-            next_head = motion_line_start(buf->doc, c.head);
-            break;
-        case MAG_ACT_LINE_FIRST_NONBLANK:
-            next_head = motion_first_nonblank(buf->doc, c.head);
-            break;
-        case MAG_ACT_LINE_END:
-            next_head = motion_line_end(buf->doc, c.head, false);
-            break;
-        default:
-            break;
-        }
-        next_head = clamp_normal_offset(buf->doc, next_head);
-        moved[i].anchor = keep_anchor ? c.anchor : next_head;
-        moved[i].head = next_head;
-        if (i == old_primary) {
-            primary_new_head = next_head;
-        }
-    }
-
-    (void)ec_sel_set_single(buf->sel, moved[0].anchor, moved[0].head);
-    for (size_t i = 1; i < cnt; i++) {
-        (void)ec_sel_add(buf->sel, moved[i].anchor, moved[i].head);
-    }
-    free(moved);
-
-    size_t final_cnt = ec_sel_count(buf->sel);
-    for (size_t i = 0; i < final_cnt; i++) {
-        if (ec_sel_get(buf->sel, i).head == primary_new_head) {
-            (void)ec_sel_set_primary(buf->sel, i);
-            break;
-        }
-    }
-    reset_pending(ed);
-    editor_ensure_cursor_visible(ed);
-}
-
 static void mc_enter_insert(mag_editor *ed, mag_action act) {
     mag_buffer *buf = mag_editor_current_buf(ed);
     if (buf == NULL) {
@@ -1641,14 +1677,15 @@ static bool is_motion_action(mag_action act) {
     }
 }
 
-static bool compute_motion_target(mag_editor *ed, mag_action act, size_t count,
-                                  bool for_operator, size_t *out_target,
-                                  bool *out_inclusive, bool *out_linewise) {
-    mag_buffer *buf = mag_editor_current_buf(ed);
+static bool compute_motion_from_offset(const mag_editor *ed,
+                                       const mag_buffer *buf, size_t head,
+                                       mag_action act, size_t count,
+                                       bool for_operator, size_t *out_target,
+                                       bool *out_inclusive,
+                                       bool *out_linewise) {
     if (buf == NULL) {
         return false;
     }
-    size_t head = ec_sel_get(buf->sel, ec_sel_primary_index(buf->sel)).head;
     size_t view_h = ec_view_height(buf->view);
     size_t half_page = view_h > 2 ? view_h / 2 : 1;
 
@@ -1799,44 +1836,29 @@ static bool compute_motion_target(mag_editor *ed, mag_action act, size_t count,
     }
 }
 
-static void finish_motion_or_op(mag_editor *ed, size_t target, bool inclusive,
-                                bool linewise) {
-    mag_buffer *buf = mag_editor_current_buf(ed);
-    if (buf == NULL) {
-        return;
-    }
+static ec_range build_motion_op_range(const ec_doc *doc, size_t head,
+                                      size_t target, bool inclusive,
+                                      bool linewise) {
+    ec_range r;
+    r.start = head < target ? head : target;
+    r.end = head < target ? target : head;
 
-    if (ed->pending_op != MAG_OP_NONE) {
-        size_t head = ec_sel_get(buf->sel, ec_sel_primary_index(buf->sel)).head;
-        ec_range r;
-        r.start = head < target ? head : target;
-        r.end = head < target ? target : head;
-
-        if (linewise) {
-            ec_pos ps;
-            ec_pos pe;
-            ec_range lrs;
-            ec_range lre;
-            if (ec_doc_byte_to_pos(buf->doc, r.start, &ps) == EC_OK &&
-                ec_doc_byte_to_pos(buf->doc, r.end, &pe) == EC_OK &&
-                ec_doc_line_range(buf->doc, ps.line, true, &lrs) == EC_OK &&
-                ec_doc_line_range(buf->doc, pe.line, true, &lre) == EC_OK) {
-                r.start = lrs.start;
-                r.end = lre.end;
-            }
-        } else if (inclusive && r.end < ec_doc_byte_len(buf->doc)) {
-            r.end = ec_doc_next_char(buf->doc, r.end);
+    if (linewise) {
+        ec_pos ps;
+        ec_pos pe;
+        ec_range lrs;
+        ec_range lre;
+        if (ec_doc_byte_to_pos(doc, r.start, &ps) == EC_OK &&
+            ec_doc_byte_to_pos(doc, r.end, &pe) == EC_OK &&
+            ec_doc_line_range(doc, ps.line, true, &lrs) == EC_OK &&
+            ec_doc_line_range(doc, pe.line, true, &lre) == EC_OK) {
+            r.start = lrs.start;
+            r.end = lre.end;
         }
-
-        mag_operator op = ed->pending_op;
-        reset_pending(ed);
-        apply_operator_range(ed, op, r, linewise);
-        return;
+    } else if (inclusive && r.end < ec_doc_byte_len(doc)) {
+        r.end = ec_doc_next_char(doc, r.end);
     }
-
-    bool keep_anchor = (ed->mode == MAG_MODE_SELECT);
-    set_primary_cursor(ed, target, keep_anchor, false);
-    reset_pending(ed);
+    return r;
 }
 
 static void execute_paste(mag_editor *ed, bool after) {
@@ -1844,7 +1866,51 @@ static void execute_paste(mag_editor *ed, bool after) {
     if (buf == NULL || ed->reg_data == NULL || ed->reg_len == 0) {
         return;
     }
-    size_t head = ec_sel_get(buf->sel, ec_sel_primary_index(buf->sel)).head;
+
+    size_t sel_cnt = ec_sel_count(buf->sel);
+    size_t primary = ec_sel_primary_index(buf->sel);
+
+    if (sel_cnt > 1 && !ed->reg_linewise) {
+        /* Multi-cursor characterwise paste across all cursors atomically. */
+        size_t *ins_pos = (size_t *)calloc(sel_cnt, sizeof(*ins_pos));
+        ec_cursor *new_curs = (ec_cursor *)calloc(sel_cnt, sizeof(*new_curs));
+        if (ins_pos == NULL || new_curs == NULL) {
+            free(ins_pos);
+            free(new_curs);
+            return;
+        }
+        size_t total = ec_doc_byte_len(buf->doc);
+        for (size_t i = 0; i < sel_cnt; i++) {
+            size_t h = ec_sel_get(buf->sel, i).head;
+            size_t at = h;
+            if (after && h < total && doc_byte_at(buf->doc, h) != '\n') {
+                at = ec_doc_next_char(buf->doc, h);
+            }
+            ins_pos[i] = at;
+        }
+        if (ec_doc_tx_begin(buf->doc) == EC_OK) {
+            for (size_t i = sel_cnt; i > 0; i--) {
+                (void)ec_doc_insert(buf->doc, ins_pos[i - 1], ed->reg_data,
+                                    ed->reg_len);
+            }
+            (void)ec_doc_tx_commit(buf->doc);
+        }
+        for (size_t i = 0; i < sel_cnt; i++) {
+            size_t end = ins_pos[i] + (i + 1) * ed->reg_len;
+            size_t dest =
+                end > 0 ? ec_doc_prev_char(buf->doc, end) : 0;
+            dest = clamp_normal_offset(buf->doc, dest);
+            new_curs[i].anchor = dest;
+            new_curs[i].head = dest;
+        }
+        sel_set_all_cursors(buf->sel, new_curs, sel_cnt, primary);
+        free(ins_pos);
+        free(new_curs);
+        editor_ensure_cursor_visible(ed);
+        return;
+    }
+
+    size_t head = ec_sel_get(buf->sel, primary).head;
     size_t insert_at = head;
 
     if (ed->reg_linewise) {
@@ -1956,53 +2022,132 @@ static void execute_action(mag_editor *ed, mag_action act) {
     size_t count = effective_count(ed);
     size_t head = ec_sel_get(buf->sel, ec_sel_primary_index(buf->sel)).head;
 
-    /* Motion dispatch (handles normal, select, multi-cursor, and operator-pending). */
+    /* Motion dispatch: uniformly multi-cursor for Normal, Select, and d/c/y! */
     if (is_motion_action(act)) {
-        if (ed->pending_op == MAG_OP_NONE && ec_sel_count(buf->sel) > 1 &&
-            (act == MAG_ACT_LEFT || act == MAG_ACT_RIGHT ||
-             act == MAG_ACT_DOWN || act == MAG_ACT_UP ||
-             act == MAG_ACT_WORD_NEXT || act == MAG_ACT_WORD_PREV ||
-             act == MAG_ACT_WORD_END || act == MAG_ACT_BIGWORD_NEXT ||
-             act == MAG_ACT_BIGWORD_PREV || act == MAG_ACT_BIGWORD_END ||
-             act == MAG_ACT_LINE_START || act == MAG_ACT_LINE_FIRST_NONBLANK ||
-             act == MAG_ACT_LINE_END)) {
-            mc_apply_motion_all(ed, act, count);
+        size_t sel_cnt = ec_sel_count(buf->sel);
+        size_t primary = ec_sel_primary_index(buf->sel);
+        bool for_op = (ed->pending_op != MAG_OP_NONE);
+
+        if (for_op) {
+            ec_range *ranges = (ec_range *)calloc(sel_cnt, sizeof(*ranges));
+            if (ranges == NULL) {
+                reset_pending(ed);
+                return;
+            }
+            size_t valid = 0;
+            size_t p_out = 0;
+            bool any_linewise = false;
+            for (size_t i = 0; i < sel_cnt; i++) {
+                size_t ch = ec_sel_get(buf->sel, i).head;
+                size_t target = ch;
+                bool inclusive = false;
+                bool linewise = false;
+                if (compute_motion_from_offset(ed, buf, ch, act, count, true,
+                                               &target, &inclusive,
+                                               &linewise)) {
+                    if (i == primary) {
+                        p_out = valid;
+                    }
+                    ranges[valid++] = build_motion_op_range(
+                        buf->doc, ch, target, inclusive, linewise);
+                    if (linewise) {
+                        any_linewise = true;
+                    }
+                }
+            }
+            mag_operator op = ed->pending_op;
+            reset_pending(ed);
+            if (valid > 0) {
+                apply_operator_ranges(ed, op, ranges, valid, p_out,
+                                      any_linewise);
+            }
+            free(ranges);
             return;
         }
-        size_t target = head;
-        bool inclusive = false;
-        bool linewise = false;
-        if (compute_motion_target(ed, act, count, ed->pending_op != MAG_OP_NONE,
-                                  &target, &inclusive, &linewise)) {
-            finish_motion_or_op(ed, target, inclusive, linewise);
-        } else {
+
+        /* Non-operator motion: move every active cursor (preserving anchor in
+         * Select mode!). */
+        ec_cursor *moved = (ec_cursor *)calloc(sel_cnt, sizeof(*moved));
+        if (moved == NULL) {
             reset_pending(ed);
+            return;
         }
+        bool keep_anchor = (ed->mode == MAG_MODE_SELECT);
+        for (size_t i = 0; i < sel_cnt; i++) {
+            ec_cursor c = ec_sel_get(buf->sel, i);
+            size_t target = c.head;
+            bool inclusive = false;
+            bool linewise = false;
+            if (compute_motion_from_offset(ed, buf, c.head, act, count, false,
+                                           &target, &inclusive, &linewise)) {
+                target = clamp_normal_offset(buf->doc, target);
+            }
+            moved[i].anchor = keep_anchor ? c.anchor : target;
+            moved[i].head = target;
+        }
+        sel_set_all_cursors(buf->sel, moved, sel_cnt, primary);
+        free(moved);
+        reset_pending(ed);
+        editor_ensure_cursor_visible(ed);
         return;
     }
 
-    /* Text object dispatch (works in Select mode and with pending d/c/y). */
+    /* Text object dispatch (multi-cursor for both Select mode and d/c/y!). */
     if (is_textobj_action(act)) {
-        ec_range r;
-        bool linewise = false;
-        if (compute_textobj_range(buf->doc, head, act, &r, &linewise)) {
+        size_t sel_cnt = ec_sel_count(buf->sel);
+        size_t primary = ec_sel_primary_index(buf->sel);
+        ec_range *ranges = (ec_range *)calloc(sel_cnt, sizeof(*ranges));
+        ec_cursor *sel_curs = (ec_cursor *)calloc(sel_cnt, sizeof(*sel_curs));
+        if (ranges == NULL || sel_curs == NULL) {
+            free(ranges);
+            free(sel_curs);
+            reset_pending(ed);
+            return;
+        }
+
+        size_t valid = 0;
+        size_t p_out = 0;
+        bool any_linewise = false;
+        for (size_t i = 0; i < sel_cnt; i++) {
+            ec_cursor c = ec_sel_get(buf->sel, i);
+            ec_range r;
+            bool lw = false;
+            if (compute_textobj_range(buf->doc, c.head, act, &r, &lw)) {
+                if (i == primary) {
+                    p_out = valid;
+                }
+                ranges[valid] = r;
+                size_t end_inc = r.end > r.start
+                                     ? ec_doc_prev_char(buf->doc, r.end)
+                                     : r.start;
+                sel_curs[valid].anchor = r.start;
+                sel_curs[valid].head = end_inc;
+                valid++;
+                if (lw) {
+                    any_linewise = true;
+                }
+            }
+        }
+
+        if (valid > 0) {
             if (ed->pending_op != MAG_OP_NONE) {
                 mag_operator op = ed->pending_op;
                 reset_pending(ed);
-                apply_operator_range(ed, op, r, linewise);
+                apply_operator_ranges(ed, op, ranges, valid, p_out,
+                                      any_linewise);
             } else {
                 ed->mode = MAG_MODE_SELECT;
-                ed->select_linewise = linewise;
-                size_t end_inc =
-                    r.end > r.start ? ec_doc_prev_char(buf->doc, r.end)
-                                    : r.start;
-                (void)ec_sel_set_single(buf->sel, r.start, end_inc);
+                ed->select_linewise = any_linewise;
+                sel_set_all_cursors(buf->sel, sel_curs, valid, p_out);
                 reset_pending(ed);
                 editor_ensure_cursor_visible(ed);
             }
         } else {
             reset_pending(ed);
         }
+
+        free(ranges);
+        free(sel_curs);
         return;
     }
 
@@ -2067,8 +2212,8 @@ static void execute_action(mag_editor *ed, mag_action act) {
         if (undone == 0) {
             mag_editor_set_status(ed, false, "already at oldest change");
         } else {
-            size_t cur = ec_sel_get(buf->sel, ec_sel_primary_index(buf->sel)).head;
-            set_primary_cursor(ed, cur, false, false);
+            sel_collapse_anchors_keep_all(buf);
+            editor_ensure_cursor_visible(ed);
         }
         break;
     }
@@ -2082,40 +2227,66 @@ static void execute_action(mag_editor *ed, mag_action act) {
         if (redone == 0) {
             mag_editor_set_status(ed, false, "already at newest change");
         } else {
-            size_t cur = ec_sel_get(buf->sel, ec_sel_primary_index(buf->sel)).head;
-            set_primary_cursor(ed, cur, false, false);
+            sel_collapse_anchors_keep_all(buf);
+            editor_ensure_cursor_visible(ed);
         }
         break;
     }
     case MAG_ACT_DELETE_CHAR: {
-        ec_pos pos;
-        ec_range lr;
-        if (ec_doc_byte_to_pos(buf->doc, head, &pos) == EC_OK &&
-            ec_doc_line_range(buf->doc, pos.line, false, &lr) == EC_OK &&
-            head < lr.end) {
-            size_t end = head;
-            for (size_t i = 0; i < count && end < lr.end; i++) {
-                end = ec_doc_next_char(buf->doc, end);
-            }
-            ec_range r;
-            r.start = head;
-            r.end = end;
-            apply_operator_range(ed, MAG_OP_DELETE, r, false);
+        size_t sel_cnt = ec_sel_count(buf->sel);
+        size_t primary = ec_sel_primary_index(buf->sel);
+        ec_range *ranges = (ec_range *)calloc(sel_cnt, sizeof(*ranges));
+        if (ranges == NULL) {
+            break;
         }
+        size_t valid = 0;
+        size_t p_out = 0;
+        for (size_t i = 0; i < sel_cnt; i++) {
+            size_t ch = ec_sel_get(buf->sel, i).head;
+            ec_pos pos;
+            ec_range lr;
+            if (ec_doc_byte_to_pos(buf->doc, ch, &pos) == EC_OK &&
+                ec_doc_line_range(buf->doc, pos.line, false, &lr) == EC_OK &&
+                ch < lr.end) {
+                size_t end = ch;
+                for (size_t k = 0; k < count && end < lr.end; k++) {
+                    end = ec_doc_next_char(buf->doc, end);
+                }
+                if (i == primary) {
+                    p_out = valid;
+                }
+                ranges[valid].start = ch;
+                ranges[valid].end = end;
+                valid++;
+            }
+        }
+        if (valid > 0) {
+            apply_operator_ranges(ed, MAG_OP_DELETE, ranges, valid, p_out,
+                                  false);
+        }
+        free(ranges);
         break;
     }
     case MAG_ACT_DELETE_TO_EOL:
     case MAG_ACT_CHANGE_TO_EOL:
     case MAG_ACT_YANK_TO_EOL: {
-        size_t eol = motion_line_end(buf->doc, head, true);
-        ec_range r;
-        r.start = head;
-        r.end = eol;
+        size_t sel_cnt = ec_sel_count(buf->sel);
+        size_t primary = ec_sel_primary_index(buf->sel);
+        ec_range *ranges = (ec_range *)calloc(sel_cnt, sizeof(*ranges));
+        if (ranges == NULL) {
+            break;
+        }
+        for (size_t i = 0; i < sel_cnt; i++) {
+            size_t ch = ec_sel_get(buf->sel, i).head;
+            ranges[i].start = ch;
+            ranges[i].end = motion_line_end(buf->doc, ch, true);
+        }
         mag_operator op = (act == MAG_ACT_DELETE_TO_EOL)
                               ? MAG_OP_DELETE
                               : ((act == MAG_ACT_CHANGE_TO_EOL) ? MAG_OP_CHANGE
                                                                 : MAG_OP_YANK);
-        apply_operator_range(ed, op, r, false);
+        apply_operator_ranges(ed, op, ranges, sel_cnt, primary, false);
+        free(ranges);
         break;
     }
     case MAG_ACT_PASTE_AFTER:
@@ -2133,64 +2304,77 @@ static void execute_action(mag_editor *ed, mag_action act) {
     case MAG_ACT_SELECT_CHAR:
         if (ed->mode == MAG_MODE_SELECT && !ed->select_linewise) {
             ed->mode = MAG_MODE_NORMAL;
-            (void)ec_sel_set_single(buf->sel, head, head);
+            sel_collapse_anchors_keep_all(buf);
         } else {
             ed->mode = MAG_MODE_SELECT;
             ed->select_linewise = false;
-            (void)ec_sel_set_single(buf->sel, head, head);
+            sel_collapse_anchors_keep_all(buf);
         }
         break;
     case MAG_ACT_SELECT_LINE:
         if (ed->mode == MAG_MODE_SELECT && ed->select_linewise) {
             ed->mode = MAG_MODE_NORMAL;
             ed->select_linewise = false;
-            (void)ec_sel_set_single(buf->sel, head, head);
+            sel_collapse_anchors_keep_all(buf);
         } else {
             ed->mode = MAG_MODE_SELECT;
             ed->select_linewise = true;
-            (void)ec_sel_set_single(buf->sel, head, head);
+            sel_collapse_anchors_keep_all(buf);
         }
         break;
     case MAG_ACT_EXTEND_LINE: {
-        /* Kakoune/Helix ergonomic line selection: x selects line, then extends. */
-        ec_pos pos;
-        if (ec_doc_byte_to_pos(buf->doc, head, &pos) == EC_OK) {
-            size_t total_lines = ec_doc_line_count(buf->doc);
-            if (ed->mode != MAG_MODE_SELECT || !ed->select_linewise) {
+        /* Kakoune/Helix ergonomic line selection across all active cursors! */
+        size_t sel_cnt = ec_sel_count(buf->sel);
+        size_t primary = ec_sel_primary_index(buf->sel);
+        size_t total_lines = ec_doc_line_count(buf->doc);
+        ec_cursor *next_curs = (ec_cursor *)calloc(sel_cnt, sizeof(*next_curs));
+        if (next_curs == NULL) {
+            break;
+        }
+        bool extending = (ed->mode == MAG_MODE_SELECT && ed->select_linewise);
+        for (size_t i = 0; i < sel_cnt; i++) {
+            ec_cursor c = ec_sel_get(buf->sel, i);
+            ec_pos pos;
+            if (ec_doc_byte_to_pos(buf->doc, c.head, &pos) != EC_OK) {
+                next_curs[i] = c;
+                continue;
+            }
+            if (!extending) {
                 ec_range lr;
                 (void)ec_doc_line_range(buf->doc, pos.line, false, &lr);
-                size_t end_line =
-                    (pos.line + count - 1 < total_lines)
-                        ? pos.line + count - 1
-                        : total_lines - 1;
+                size_t end_line = (pos.line + count - 1 < total_lines)
+                                      ? pos.line + count - 1
+                                      : total_lines - 1;
                 ec_range end_lr;
                 (void)ec_doc_line_range(buf->doc, end_line, false, &end_lr);
-                ed->mode = MAG_MODE_SELECT;
-                ed->select_linewise = true;
                 size_t h = end_lr.end > end_lr.start
                                ? ec_doc_prev_char(buf->doc, end_lr.end)
                                : end_lr.start;
-                (void)ec_sel_set_single(buf->sel, lr.start, h);
+                next_curs[i].anchor = lr.start;
+                next_curs[i].head = h;
             } else {
-                size_t next_line =
-                    (pos.line + count < total_lines) ? pos.line + count
-                                                     : total_lines - 1;
+                size_t next_line = (pos.line + count < total_lines)
+                                       ? pos.line + count
+                                       : total_lines - 1;
                 ec_range end_lr;
                 (void)ec_doc_line_range(buf->doc, next_line, false, &end_lr);
-                size_t anchor =
-                    ec_sel_get(buf->sel, ec_sel_primary_index(buf->sel)).anchor;
                 size_t h = end_lr.end > end_lr.start
                                ? ec_doc_prev_char(buf->doc, end_lr.end)
                                : end_lr.start;
-                (void)ec_sel_set_single(buf->sel, anchor, h);
+                next_curs[i].anchor = c.anchor;
+                next_curs[i].head = h;
             }
         }
+        ed->mode = MAG_MODE_SELECT;
+        ed->select_linewise = true;
+        sel_set_all_cursors(buf->sel, next_curs, sel_cnt, primary);
+        free(next_curs);
         break;
     }
     case MAG_ACT_COLLAPSE_SEL:
         ed->mode = MAG_MODE_NORMAL;
         ed->select_linewise = false;
-        (void)ec_sel_set_single(buf->sel, head, head);
+        sel_collapse_anchors_keep_all(buf);
         break;
     case MAG_ACT_MULTI_NEXT:
         multi_cursor_add_next(ed);
@@ -2374,27 +2558,30 @@ static void handle_insert_key(mag_editor *ed, mag_key key) {
         return;
     }
 
-    if (key.kind == MAG_KEY_LEFT) {
-        size_t head = ec_sel_get(buf->sel, ec_sel_primary_index(buf->sel)).head;
-        set_primary_cursor(ed, motion_left(buf->doc, head, 1), false, false);
-        return;
-    }
-    if (key.kind == MAG_KEY_RIGHT) {
-        size_t head = ec_sel_get(buf->sel, ec_sel_primary_index(buf->sel)).head;
-        set_primary_cursor(ed, motion_right(buf->doc, head, 1, true), false,
-                           false);
-        return;
-    }
-    if (key.kind == MAG_KEY_UP) {
-        size_t head = ec_sel_get(buf->sel, ec_sel_primary_index(buf->sel)).head;
-        set_primary_cursor(ed, motion_vertical(buf->doc, head, -1, 1), false,
-                           false);
-        return;
-    }
-    if (key.kind == MAG_KEY_DOWN) {
-        size_t head = ec_sel_get(buf->sel, ec_sel_primary_index(buf->sel)).head;
-        set_primary_cursor(ed, motion_vertical(buf->doc, head, 1, 1), false,
-                           false);
+    if (key.kind == MAG_KEY_LEFT || key.kind == MAG_KEY_RIGHT ||
+        key.kind == MAG_KEY_UP || key.kind == MAG_KEY_DOWN) {
+        size_t cnt = ec_sel_count(buf->sel);
+        size_t primary = ec_sel_primary_index(buf->sel);
+        ec_cursor *moved = (ec_cursor *)calloc(cnt, sizeof(*moved));
+        if (moved != NULL) {
+            for (size_t i = 0; i < cnt; i++) {
+                size_t h = ec_sel_get(buf->sel, i).head;
+                if (key.kind == MAG_KEY_LEFT) {
+                    h = motion_left(buf->doc, h, 1);
+                } else if (key.kind == MAG_KEY_RIGHT) {
+                    h = motion_right(buf->doc, h, 1, true);
+                } else if (key.kind == MAG_KEY_UP) {
+                    h = motion_vertical(buf->doc, h, -1, 1);
+                } else {
+                    h = motion_vertical(buf->doc, h, 1, 1);
+                }
+                moved[i].anchor = h;
+                moved[i].head = h;
+            }
+            sel_set_all_cursors(buf->sel, moved, cnt, primary);
+            free(moved);
+            editor_ensure_cursor_visible(ed);
+        }
         return;
     }
 
@@ -2563,19 +2750,55 @@ static void handle_char_wait(mag_editor *ed, mag_key key) {
     ed->char_wait = MAG_CHAR_WAIT_NONE;
 
     if (wait == MAG_CHAR_WAIT_REPLACE) {
-        size_t head = ec_sel_get(buf->sel, ec_sel_primary_index(buf->sel)).head;
-        ec_pos pos;
-        ec_range lr;
-        if (ec_doc_byte_to_pos(buf->doc, head, &pos) == EC_OK &&
-            ec_doc_line_range(buf->doc, pos.line, false, &lr) == EC_OK &&
-            head < lr.end) {
-            char utf8[4];
-            size_t ulen = ec_utf8_encode(key.cp, utf8);
-            size_t next = ec_doc_next_char(buf->doc, head);
-            if (ulen > 0) {
-                (void)ec_doc_replace(buf->doc, head, next - head, utf8, ulen);
-                set_primary_cursor(ed, head, false, false);
+        char utf8[4];
+        size_t ulen = ec_utf8_encode(key.cp, utf8);
+        if (ulen > 0) {
+            size_t sel_cnt = ec_sel_count(buf->sel);
+            size_t primary = ec_sel_primary_index(buf->sel);
+            ec_cursor *new_curs = (ec_cursor *)calloc(sel_cnt, sizeof(*new_curs));
+            size_t *starts = (size_t *)calloc(sel_cnt, sizeof(*starts));
+            size_t *del_lens = (size_t *)calloc(sel_cnt, sizeof(*del_lens));
+            if (new_curs != NULL && starts != NULL && del_lens != NULL) {
+                size_t valid = 0;
+                for (size_t i = 0; i < sel_cnt; i++) {
+                    size_t ch = ec_sel_get(buf->sel, i).head;
+                    ec_pos pos;
+                    ec_range lr;
+                    if (ec_doc_byte_to_pos(buf->doc, ch, &pos) == EC_OK &&
+                        ec_doc_line_range(buf->doc, pos.line, false, &lr) ==
+                            EC_OK &&
+                        ch < lr.end) {
+                        size_t next = ec_doc_next_char(buf->doc, ch);
+                        starts[valid] = ch;
+                        del_lens[valid] = next - ch;
+                        valid++;
+                    }
+                }
+                bool tx_started = (valid > 1) && !ec_doc_tx_active(buf->doc) &&
+                                  (ec_doc_tx_begin(buf->doc) == EC_OK);
+                for (size_t i = valid; i > 0; i--) {
+                    (void)ec_doc_replace(buf->doc, starts[i - 1],
+                                         del_lens[i - 1], utf8, ulen);
+                }
+                if (tx_started) {
+                    (void)ec_doc_tx_commit(buf->doc);
+                }
+                size_t cur_cnt = ec_sel_count(buf->sel);
+                for (size_t i = 0; i < cur_cnt && i < sel_cnt; i++) {
+                    size_t h =
+                        clamp_normal_offset(buf->doc, ec_sel_get(buf->sel, i).head);
+                    new_curs[i].anchor = h;
+                    new_curs[i].head = h;
+                }
+                if (cur_cnt > 0) {
+                    sel_set_all_cursors(buf->sel, new_curs,
+                                        cur_cnt < sel_cnt ? cur_cnt : sel_cnt,
+                                        primary);
+                }
             }
+            free(new_curs);
+            free(starts);
+            free(del_lens);
         }
         reset_pending(ed);
         return;
@@ -2584,16 +2807,60 @@ static void handle_char_wait(mag_editor *ed, mag_key key) {
     ed->last_find_kind = wait;
     ed->last_find_cp = key.cp;
 
-    size_t head = ec_sel_get(buf->sel, ec_sel_primary_index(buf->sel)).head;
-    size_t target = head;
-    if (motion_find_char(buf->doc, head, wait, key.cp, effective_count(ed),
-                         &target)) {
-        bool inclusive = (wait == MAG_CHAR_WAIT_FIND_FWD ||
-                          wait == MAG_CHAR_WAIT_TILL_FWD);
-        finish_motion_or_op(ed, target, inclusive, false);
-    } else {
-        reset_pending(ed);
+    size_t sel_cnt = ec_sel_count(buf->sel);
+    size_t primary = ec_sel_primary_index(buf->sel);
+    size_t cnt = effective_count(ed);
+    bool inclusive = (wait == MAG_CHAR_WAIT_FIND_FWD ||
+                      wait == MAG_CHAR_WAIT_TILL_FWD);
+
+    if (ed->pending_op != MAG_OP_NONE) {
+        ec_range *ranges = (ec_range *)calloc(sel_cnt, sizeof(*ranges));
+        if (ranges != NULL) {
+            size_t valid = 0;
+            size_t p_out = 0;
+            for (size_t i = 0; i < sel_cnt; i++) {
+                size_t ch = ec_sel_get(buf->sel, i).head;
+                size_t target = ch;
+                if (motion_find_char(buf->doc, ch, wait, key.cp, cnt,
+                                     &target)) {
+                    if (i == primary) {
+                        p_out = valid;
+                    }
+                    ranges[valid++] = build_motion_op_range(buf->doc, ch,
+                                                            target, inclusive,
+                                                            false);
+                }
+            }
+            mag_operator op = ed->pending_op;
+            reset_pending(ed);
+            if (valid > 0) {
+                apply_operator_ranges(ed, op, ranges, valid, p_out, false);
+            }
+            free(ranges);
+        } else {
+            reset_pending(ed);
+        }
+        return;
     }
+
+    ec_cursor *moved = (ec_cursor *)calloc(sel_cnt, sizeof(*moved));
+    if (moved != NULL) {
+        bool keep_anchor = (ed->mode == MAG_MODE_SELECT);
+        for (size_t i = 0; i < sel_cnt; i++) {
+            ec_cursor c = ec_sel_get(buf->sel, i);
+            size_t target = c.head;
+            if (motion_find_char(buf->doc, c.head, wait, key.cp, cnt,
+                                 &target)) {
+                target = clamp_normal_offset(buf->doc, target);
+            }
+            moved[i].anchor = keep_anchor ? c.anchor : target;
+            moved[i].head = target;
+        }
+        sel_set_all_cursors(buf->sel, moved, sel_cnt, primary);
+        free(moved);
+        editor_ensure_cursor_visible(ed);
+    }
+    reset_pending(ed);
 }
 
 static void handle_modal_key(mag_editor *ed, mag_key key) {
@@ -2614,11 +2881,9 @@ static void handle_modal_key(mag_editor *ed, mag_key key) {
             return;
         }
         if (ed->mode == MAG_MODE_SELECT) {
-            size_t head =
-                ec_sel_get(buf->sel, ec_sel_primary_index(buf->sel)).head;
             ed->mode = MAG_MODE_NORMAL;
             ed->select_linewise = false;
-            (void)ec_sel_set_single(buf->sel, head, head);
+            sel_collapse_anchors_keep_all(buf);
             return;
         }
         ec_sel_clear_secondary(buf->sel);

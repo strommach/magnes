@@ -271,11 +271,86 @@ MAG_TEST(first_class_multicursor_spawn_cycle_prune_and_edit) {
     mag_editor_destroy(ed);
 }
 
+MAG_TEST(multicursor_visual_select_text_objects_and_operators) {
+    mag_editor *ed = mag_editor_create(80, 24);
+    MAG_ASSERT(ed != NULL);
+    mag_buffer *buf = mag_editor_current_buf(ed);
+
+    /* 1. Visual select from EVERY cursor ('v' + 'e' + 'd') keeps all cursors! */
+    MAG_ASSERT_EQ_INT(
+        mag_editor_feed_keys(
+            ed, "ialpha 1<CR>beta 2<CR>gamma 3<Esc>ggmjmjve"),
+        MAG_OK);
+    MAG_ASSERT_EQ_INT(ed->mode, MAG_MODE_SELECT);
+    MAG_ASSERT_EQ_SIZE(ec_sel_count(buf->sel), 3);
+
+    /* <Esc> from Select returns to Normal while keeping all 3 cursors alive! */
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "<Esc>"), MAG_OK);
+    MAG_ASSERT_EQ_INT(ed->mode, MAG_MODE_NORMAL);
+    MAG_ASSERT_EQ_SIZE(ec_sel_count(buf->sel), 3);
+
+    /* Visual select again with 'ghve' and delete across all 3 cursors. */
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "ghved"), MAG_OK);
+    MAG_ASSERT_EQ_SIZE(ec_sel_count(buf->sel), 3);
+    char *text = copy_doc_str(ed);
+    MAG_ASSERT_STR_EQ(text, " 1\n 2\n 3");
+    free(text);
+
+    /* Single 'u' undoes all 3 deletions atomically AND keeps cursors! */
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "u"), MAG_OK);
+    text = copy_doc_str(ed);
+    MAG_ASSERT_STR_EQ(text, "alpha 1\nbeta 2\ngamma 3");
+    free(text);
+
+    /* 2. 'diw' across all 3 cursors deletes each word and keeps all cursors! */
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "ghdiw"), MAG_OK);
+    MAG_ASSERT_EQ_SIZE(ec_sel_count(buf->sel), 3);
+    text = copy_doc_str(ed);
+    MAG_ASSERT_STR_EQ(text, " 1\n 2\n 3");
+    free(text);
+
+    /* 3. 'ce' across all 3 cursors changes each word and types at all 3! */
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "ughceITEM<Esc>"), MAG_OK);
+    MAG_ASSERT_EQ_SIZE(ec_sel_count(buf->sel), 3);
+    text = copy_doc_str(ed);
+    MAG_ASSERT_STR_EQ(text, "ITEM 1\nITEM 2\nITEM 3");
+    free(text);
+
+    /* 4. 'ci"' across all 3 cursors, plus 'r' replace & 'D' delete to EOL! */
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "<Esc>ggxxxd"), MAG_OK);
+    MAG_ASSERT_EQ_INT(
+        mag_editor_feed_keys(
+            ed, "ia=\"old1\";<CR>b=\"old2\";<CR>c=\"old3\";<Esc>ggmjmj"),
+        MAG_OK);
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "ci\"ok<Esc>"), MAG_OK);
+    MAG_ASSERT_EQ_SIZE(ec_sel_count(buf->sel), 3);
+    text = copy_doc_str(ed);
+    MAG_ASSERT_STR_EQ(text, "a=\"ok\";\nb=\"ok\";\nc=\"ok\";");
+    free(text);
+
+    /* 'f;' + 'r,' replaces ';' with ',' at all 3 cursors! */
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "f;r,"), MAG_OK);
+    MAG_ASSERT_EQ_SIZE(ec_sel_count(buf->sel), 3);
+    text = copy_doc_str(ed);
+    MAG_ASSERT_STR_EQ(text, "a=\"ok\",\nb=\"ok\",\nc=\"ok\",");
+    free(text);
+
+    /* 'viw' selects inner word at all 3 cursors simultaneously! */
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "ghviwd"), MAG_OK);
+    MAG_ASSERT_EQ_SIZE(ec_sel_count(buf->sel), 3);
+    text = copy_doc_str(ed);
+    MAG_ASSERT_STR_EQ(text, "=\"ok\",\n=\"ok\",\n=\"ok\",");
+    free(text);
+
+    mag_editor_destroy(ed);
+}
+
 int main(void) {
     MAG_RUN_TEST(insert_undo_redo_and_ergonomic_motions);
     MAG_RUN_TEST(kakoune_line_select_and_multi_cursor);
     MAG_RUN_TEST(find_char_search_which_key_and_ex_commands);
     MAG_RUN_TEST(motions_and_which_key_text_objects);
     MAG_RUN_TEST(first_class_multicursor_spawn_cycle_prune_and_edit);
+    MAG_RUN_TEST(multicursor_visual_select_text_objects_and_operators);
     MAG_TEST_SUMMARY();
 }
