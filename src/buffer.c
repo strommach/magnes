@@ -41,6 +41,15 @@ static void mag_marks_change_cb(void *ctx, const ec_doc *doc,
     ec_marks_apply_delta((ec_mark_set *)ctx, delta);
 }
 
+static void mag_doc_event_cb(void *ctx, const ec_doc *doc,
+                             const ec_edit_delta *delta) {
+    (void)doc;
+    mag_buffer *buf = (mag_buffer *)ctx;
+    if (buf != NULL && buf->mgr != NULL && buf->mgr->on_doc_change != NULL) {
+        buf->mgr->on_doc_change(buf, delta, buf->mgr->hook_ctx);
+    }
+}
+
 static void mag_buffer_destroy(mag_buffer *buf) {
     if (buf == NULL) {
         return;
@@ -52,6 +61,10 @@ static void mag_buffer_destroy(mag_buffer *buf) {
         if (buf->marks_listener_id != 0) {
             (void)ec_doc_remove_change_listener(buf->doc,
                                                 buf->marks_listener_id);
+        }
+        if (buf->doc_event_listener_id != 0) {
+            (void)ec_doc_remove_change_listener(buf->doc,
+                                                buf->doc_event_listener_id);
         }
     }
     ec_view_destroy(buf->view);
@@ -71,6 +84,7 @@ static mag_buffer *mag_buffer_create_internal(mag_bufmgr *mgr, ec_doc *doc,
         return NULL;
     }
 
+    buf->mgr = mgr;
     buf->doc = doc;
     buf->sel = ec_sel_create(NULL);
     buf->marks = ec_marks_create(NULL);
@@ -91,7 +105,9 @@ static mag_buffer *mag_buffer_create_internal(mag_bufmgr *mgr, ec_doc *doc,
     if (ec_doc_add_change_listener(buf->doc, mag_sel_change_cb, buf->sel,
                                    &buf->sel_listener_id) != EC_OK ||
         ec_doc_add_change_listener(buf->doc, mag_marks_change_cb, buf->marks,
-                                   &buf->marks_listener_id) != EC_OK) {
+                                   &buf->marks_listener_id) != EC_OK ||
+        ec_doc_add_change_listener(buf->doc, mag_doc_event_cb, buf,
+                                   &buf->doc_event_listener_id) != EC_OK) {
         mag_buffer_destroy(buf);
         return NULL;
     }
@@ -316,6 +332,9 @@ mag_status mag_bufmgr_open(mag_bufmgr *mgr, const char *path,
 
     if (out_buf != NULL) {
         *out_buf = buf;
+    }
+    if (mgr->on_buf_open != NULL) {
+        mgr->on_buf_open(buf, mgr->hook_ctx);
     }
     return MAG_OK;
 }
@@ -621,6 +640,9 @@ mag_status mag_buffer_save_as(mag_buffer *buf, const char *path) {
     }
     buf->saved_rev = ec_doc_revision(buf->doc);
     buf->scratch = false;
+    if (buf->mgr != NULL && buf->mgr->on_buf_save != NULL) {
+        buf->mgr->on_buf_save(buf, buf->mgr->hook_ctx);
+    }
     return MAG_OK;
 }
 

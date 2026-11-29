@@ -2875,6 +2875,10 @@ static void handle_modal_key(mag_editor *ed, mag_key key) {
     }
 
     if (key.kind == MAG_KEY_ESC) {
+        if (ed->popup_visible) {
+            mag_editor_close_popup(ed);
+            return;
+        }
         if (ed->pending_len > 0 || ed->pending_op != MAG_OP_NONE ||
             ed->count > 0) {
             reset_pending(ed);
@@ -3485,6 +3489,79 @@ void mag_editor_register_default_keymaps(mag_editor *ed) {
     (void)mag_keymap_bind_command(km, N, "<Space>q", "q", "quit");
 }
 
+static void editor_buf_doc_change_hook(mag_buffer *buf,
+                                       const ec_edit_delta *delta, void *ctx) {
+    mag_editor *ed = (mag_editor *)ctx;
+    if (ed != NULL && ed->event_handler != NULL && buf != NULL) {
+        ed->event_handler(ed, MAG_EVT_BUF_CHANGE, buf->id, delta, ed->mode,
+                          ed->event_ctx);
+    }
+}
+
+static void editor_buf_open_hook(mag_buffer *buf, void *ctx) {
+    mag_editor *ed = (mag_editor *)ctx;
+    if (ed != NULL && ed->event_handler != NULL && buf != NULL) {
+        ed->event_handler(ed, MAG_EVT_BUF_OPEN, buf->id, NULL, ed->mode,
+                          ed->event_ctx);
+    }
+}
+
+static void editor_buf_save_hook(mag_buffer *buf, void *ctx) {
+    mag_editor *ed = (mag_editor *)ctx;
+    if (ed != NULL && ed->event_handler != NULL && buf != NULL) {
+        ed->event_handler(ed, MAG_EVT_BUF_SAVE, buf->id, NULL, ed->mode,
+                          ed->event_ctx);
+    }
+}
+
+mag_status mag_editor_show_popup(mag_editor *ed, const char *title,
+                                 const char *const *lines, size_t line_count) {
+    if (ed == NULL) {
+        return MAG_ERR_INVALID_ARG;
+    }
+    mag_editor_close_popup(ed);
+    if (lines == NULL || line_count == 0) {
+        return MAG_OK;
+    }
+    char **copy = (char **)calloc(line_count, sizeof(*copy));
+    if (copy == NULL) {
+        return MAG_ERR_NOMEM;
+    }
+    for (size_t i = 0; i < line_count; i++) {
+        const char *src = lines[i] != NULL ? lines[i] : "";
+        size_t len = strlen(src);
+        copy[i] = (char *)malloc(len + 1);
+        if (copy[i] == NULL) {
+            for (size_t j = 0; j < i; j++) {
+                free(copy[j]);
+            }
+            free(copy);
+            return MAG_ERR_NOMEM;
+        }
+        memcpy(copy[i], src, len + 1);
+    }
+    snprintf(ed->popup_title, sizeof(ed->popup_title), "%s",
+             (title != NULL && title[0] != '\0') ? title : "info");
+    ed->popup_lines = copy;
+    ed->popup_line_count = line_count;
+    ed->popup_visible = true;
+    return MAG_OK;
+}
+
+void mag_editor_close_popup(mag_editor *ed) {
+    if (ed == NULL) {
+        return;
+    }
+    for (size_t i = 0; i < ed->popup_line_count; i++) {
+        free(ed->popup_lines[i]);
+    }
+    free(ed->popup_lines);
+    ed->popup_lines = NULL;
+    ed->popup_line_count = 0;
+    ed->popup_title[0] = '\0';
+    ed->popup_visible = false;
+}
+
 mag_editor *mag_editor_create(size_t view_width, size_t view_height) {
     mag_editor *ed = (mag_editor *)calloc(1, sizeof(*ed));
     if (ed == NULL) {
@@ -3497,6 +3574,11 @@ mag_editor *mag_editor_create(size_t view_width, size_t view_height) {
         mag_editor_destroy(ed);
         return NULL;
     }
+
+    ed->bufmgr->on_doc_change = editor_buf_doc_change_hook;
+    ed->bufmgr->on_buf_open = editor_buf_open_hook;
+    ed->bufmgr->on_buf_save = editor_buf_save_hook;
+    ed->bufmgr->hook_ctx = ed;
 
     if (mag_bufmgr_new_empty(ed->bufmgr, NULL, false) == NULL) {
         mag_editor_destroy(ed);
@@ -3512,6 +3594,13 @@ void mag_editor_destroy(mag_editor *ed) {
     if (ed == NULL) {
         return;
     }
+    if (ed->bufmgr != NULL) {
+        ed->bufmgr->on_doc_change = NULL;
+        ed->bufmgr->on_buf_open = NULL;
+        ed->bufmgr->on_buf_save = NULL;
+        ed->bufmgr->hook_ctx = NULL;
+    }
+    mag_editor_close_popup(ed);
     mag_bufmgr_destroy(ed->bufmgr);
     mag_keymap_destroy(ed->keymap);
     free(ed->reg_data);
@@ -3539,12 +3628,39 @@ void mag_editor_handle_key(mag_editor *ed, mag_key key) {
     if (ed == NULL || key.kind == MAG_KEY_NONE) {
         return;
     }
+    mag_mode prev_mode = ed->mode;
+    mag_buffer *prev_buf = mag_editor_current_buf(ed);
+    uint64_t prev_buf_id = prev_buf != NULL ? prev_buf->id : 0;
+    size_t prev_head =
+        prev_buf != NULL
+            ? ec_sel_get(prev_buf->sel, ec_sel_primary_index(prev_buf->sel))
+                  .head
+            : 0;
+
     if (ed->mode == MAG_MODE_INSERT) {
         handle_insert_key(ed, key);
     } else if (ed->mode == MAG_MODE_COMMAND) {
         handle_command_key(ed, key);
     } else {
         handle_modal_key(ed, key);
+    }
+
+    if (ed->event_handler != NULL) {
+        mag_buffer *cur_buf = mag_editor_current_buf(ed);
+        uint64_t cur_buf_id = cur_buf != NULL ? cur_buf->id : 0;
+        if (ed->mode != prev_mode) {
+            ed->event_handler(ed, MAG_EVT_MODE_CHANGE, cur_buf_id, NULL,
+                              prev_mode, ed->event_ctx);
+        }
+        size_t cur_head =
+            cur_buf != NULL
+                ? ec_sel_get(cur_buf->sel, ec_sel_primary_index(cur_buf->sel))
+                      .head
+                : 0;
+        if (cur_buf_id != prev_buf_id || cur_head != prev_head) {
+            ed->event_handler(ed, MAG_EVT_CURSOR_MOVE, cur_buf_id, NULL,
+                              ed->mode, ed->event_ctx);
+        }
     }
 }
 

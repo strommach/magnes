@@ -165,9 +165,23 @@ typedef mag_status (*mag_shell_handler_fn)(mag_editor *ed,
                                            const char *scratch_name,
                                            bool always_open_scratch, void *ctx);
 
+typedef enum mag_event_kind {
+    MAG_EVT_BUF_OPEN = 0,
+    MAG_EVT_BUF_SAVE = 1,
+    MAG_EVT_BUF_CHANGE = 2,
+    MAG_EVT_MODE_CHANGE = 3,
+    MAG_EVT_CURSOR_MOVE = 4
+} mag_event_kind;
+
+typedef void (*mag_event_handler_fn)(mag_editor *ed, mag_event_kind kind,
+                                     uint64_t buf_id,
+                                     const ec_edit_delta *delta,
+                                     mag_mode prev_mode, void *ctx);
+
 #define MAG_PENDING_MAX 16
 #define MAG_PROMPT_MAX 1024
 #define MAG_STATUS_MAX 256
+#define MAG_POPUP_TITLE_MAX 128
 
 struct mag_editor {
     mag_bufmgr *bufmgr;
@@ -209,7 +223,13 @@ struct mag_editor {
     char status_msg[MAG_STATUS_MAX];
     bool status_is_error;
 
-    /* Optional hooks for later phases. */
+    /* Floating popup overlay (hover docs, diagnostics, plugin info cards). */
+    bool popup_visible;
+    char popup_title[MAG_POPUP_TITLE_MAX];
+    char **popup_lines;
+    size_t popup_line_count;
+
+    /* Optional hooks for later phases & plugins. */
     mag_pipe_handler_fn pipe_handler;
     void *pipe_ctx;
     mag_nav_handler_fn nav_handler;
@@ -220,10 +240,17 @@ struct mag_editor {
     void *cmd_ctx;
     mag_shell_handler_fn shell_handler;
     void *shell_ctx;
+    mag_event_handler_fn event_handler;
+    void *event_ctx;
 };
 
 mag_editor *mag_editor_create(size_t view_width, size_t view_height);
 void mag_editor_destroy(mag_editor *ed);
+
+/* Floating popup overlay helpers (used by plugins/LSP hover/diagnostics). */
+mag_status mag_editor_show_popup(mag_editor *ed, const char *title,
+                                 const char *const *lines, size_t line_count);
+void mag_editor_close_popup(mag_editor *ed);
 
 /* Registers default ergonomic Vim/Kakoune keybindings into ed->keymap. */
 void mag_editor_register_default_keymaps(mag_editor *ed);

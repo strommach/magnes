@@ -118,8 +118,71 @@ MAG_TEST(floating_which_key_card_and_command_prompt_rendering) {
     mag_editor_destroy(ed);
 }
 
+MAG_TEST(extmark_syntax_diag_highlights_and_info_popup) {
+    mag_editor *ed = mag_editor_create(70, 16);
+    mag_screen *scr = mag_screen_create(70, 18);
+    mag_renderer r;
+    mag_renderer_init(&r);
+
+    MAG_ASSERT(ed != NULL && scr != NULL);
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "iint main(void)<Esc>gg"),
+                      MAG_OK);
+
+    mag_buffer *buf = mag_editor_current_buf(ed);
+    ec_extmark kw;
+    memset(&kw, 0, sizeof(kw));
+    kw.start = 0;
+    kw.end = 3; /* "int" */
+    kw.ns = MAG_MARK_NS_SYNTAX;
+    kw.tag = MAG_HL_KEYWORD;
+    MAG_ASSERT_EQ_INT(ec_marks_add(buf->marks, kw, NULL), EC_OK);
+
+    ec_extmark diag;
+    memset(&diag, 0, sizeof(diag));
+    diag.start = 4;
+    diag.end = 8; /* "main" */
+    diag.ns = MAG_MARK_NS_DIAG;
+    diag.tag = MAG_HL_DIAG_ERROR;
+    MAG_ASSERT_EQ_INT(ec_marks_add(buf->marks, diag, NULL), EC_OK);
+
+    const char *popup_lines[] = {"int main(void)", "returns exit status"};
+    MAG_ASSERT_EQ_INT(mag_editor_show_popup(ed, "hover", popup_lines, 2),
+                      MAG_OK);
+
+    mag_renderer_draw(&r, ed, scr);
+    MAG_ASSERT(r.last_popup_visible);
+
+    /* Gutter is 5 cols -> 'i' at col 5 has MAG_HL_KEYWORD (bold + lavender),
+     * 'm' at col 9 has MAG_HL_DIAG_ERROR (underline + coral). */
+    const mag_cell *c_kw = mag_screen_get_back(scr, 0, 5);
+    const mag_cell *c_diag = mag_screen_get_back(scr, 0, 9);
+    MAG_ASSERT(c_kw != NULL && (c_kw->style.attrs & MAG_ATTR_BOLD) != 0);
+    MAG_ASSERT(c_diag != NULL &&
+               (c_diag->style.attrs & MAG_ATTR_UNDERLINE) != 0);
+
+    bool found_popup = false;
+    char line[80];
+    for (size_t row = 0; row < 16; row++) {
+        extract_row_ascii(scr, row, line, sizeof(line));
+        if (strstr(line, "returns exit status") != NULL) {
+            found_popup = true;
+            break;
+        }
+    }
+    MAG_ASSERT(found_popup);
+
+    /* Pressing <Esc> dismisses the popup cleanly. */
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "<Esc>"), MAG_OK);
+    mag_renderer_draw(&r, ed, scr);
+    MAG_ASSERT(!r.last_popup_visible);
+
+    mag_screen_destroy(scr);
+    mag_editor_destroy(ed);
+}
+
 int main(void) {
     MAG_RUN_TEST(damage_driven_single_line_redraw_and_statusline);
     MAG_RUN_TEST(floating_which_key_card_and_command_prompt_rendering);
+    MAG_RUN_TEST(extmark_syntax_diag_highlights_and_info_popup);
     MAG_TEST_SUMMARY();
 }

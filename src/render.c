@@ -101,6 +101,43 @@ static mag_style style_wk_desc(bool is_group) {
                           mag_rgb_make(30, 30, 46), 0);
 }
 
+static mag_style style_for_hl_tag(uint32_t tag) {
+    switch ((mag_hl_tag)tag) {
+    case MAG_HL_KEYWORD:
+        return mag_style_make(mag_rgb_make(203, 166, 247), mag_rgb_none(),
+                              MAG_ATTR_BOLD);
+    case MAG_HL_STRING:
+        return mag_style_make(mag_rgb_make(166, 227, 161), mag_rgb_none(), 0);
+    case MAG_HL_COMMENT:
+        return mag_style_make(mag_rgb_make(108, 112, 134), mag_rgb_none(),
+                              MAG_ATTR_ITALIC);
+    case MAG_HL_NUMBER:
+        return mag_style_make(mag_rgb_make(250, 179, 135), mag_rgb_none(), 0);
+    case MAG_HL_TYPE:
+        return mag_style_make(mag_rgb_make(249, 226, 175), mag_rgb_none(), 0);
+    case MAG_HL_FUNCTION:
+        return mag_style_make(mag_rgb_make(137, 180, 250), mag_rgb_none(), 0);
+    case MAG_HL_OPERATOR:
+        return mag_style_make(mag_rgb_make(148, 226, 213), mag_rgb_none(), 0);
+    case MAG_HL_DIAG_ERROR:
+        return mag_style_make(mag_rgb_make(243, 139, 168), mag_rgb_none(),
+                              MAG_ATTR_UNDERLINE | MAG_ATTR_BOLD);
+    case MAG_HL_DIAG_WARN:
+        return mag_style_make(mag_rgb_make(249, 226, 175), mag_rgb_none(),
+                              MAG_ATTR_UNDERLINE);
+    case MAG_HL_DIAG_INFO:
+        return mag_style_make(mag_rgb_make(137, 180, 250), mag_rgb_none(),
+                              MAG_ATTR_UNDERLINE);
+    case MAG_HL_DIFF_ADD:
+        return mag_style_make(mag_rgb_make(166, 227, 161), mag_rgb_none(), 0);
+    case MAG_HL_DIFF_DEL:
+        return mag_style_make(mag_rgb_make(243, 139, 168), mag_rgb_none(), 0);
+    case MAG_HL_NONE:
+    default:
+        return style_text();
+    }
+}
+
 /* --------------------------------------------------------------------------
  * Geometry & Highlight Helpers
  * -------------------------------------------------------------------------- */
@@ -162,12 +199,40 @@ static size_t visual_col_for_byte(const ec_doc *doc, size_t line,
     return vcol;
 }
 
-static bool byte_in_marks(size_t byte_off, const ec_extmark *marks,
-                          size_t count) {
+static bool style_from_marks(size_t byte_off, const ec_extmark *marks,
+                             size_t count, mag_style *out_style) {
+    bool found_search = false;
+    bool found_diag = false;
+    uint32_t diag_tag = 0;
+    bool found_syntax = false;
+    uint32_t syntax_tag = 0;
+
     for (size_t i = 0; i < count; i++) {
-        if (byte_off >= marks[i].start && byte_off < marks[i].end) {
-            return true;
+        if (byte_off < marks[i].start || byte_off >= marks[i].end) {
+            continue;
         }
+        if (marks[i].ns == MAG_MARK_NS_SEARCH) {
+            found_search = true;
+        } else if (marks[i].ns == MAG_MARK_NS_DIAG) {
+            found_diag = true;
+            diag_tag = marks[i].tag;
+        } else if (marks[i].tag != 0) {
+            found_syntax = true;
+            syntax_tag = marks[i].tag;
+        }
+    }
+
+    if (found_search) {
+        *out_style = style_search_hl();
+        return true;
+    }
+    if (found_diag && diag_tag != 0) {
+        *out_style = style_for_hl_tag(diag_tag);
+        return true;
+    }
+    if (found_syntax) {
+        *out_style = style_for_hl_tag(syntax_tag);
+        return true;
     }
     return false;
 }
@@ -264,14 +329,14 @@ static void render_viewport_row(const mag_editor *ed, const mag_buffer *buf,
     }
     size_t got = ec_doc_copy(buf->doc, lr.start, line, read_len);
 
-    ec_extmark search_marks[64];
+    ec_extmark line_marks[256];
     ec_range qrange;
     qrange.start = lr.start;
     qrange.end = lr.start + got;
-    size_t mcount = ec_marks_query(buf->marks, qrange, MAG_MARK_NS_SEARCH, true,
-                                   search_marks, 64);
-    if (mcount > 64) {
-        mcount = 64;
+    size_t mcount = ec_marks_query(buf->marks, qrange, 0, false, line_marks,
+                                   256);
+    if (mcount > 256) {
+        mcount = 256;
     }
 
     size_t vcol = 0;
@@ -282,15 +347,14 @@ static void render_viewport_row(const mag_editor *ed, const mag_buffer *buf,
         size_t abs_byte = lr.start + pos;
         bool sec_head = false;
         bool in_sel = byte_in_selection(ed, buf, abs_byte, &sec_head);
-        bool in_search = byte_in_marks(abs_byte, search_marks, mcount);
 
         mag_style st = style_text();
         if (sec_head) {
             st = style_secondary_cursor();
         } else if (in_sel) {
             st = style_selection();
-        } else if (in_search) {
-            st = style_search_hl();
+        } else {
+            (void)style_from_marks(abs_byte, line_marks, mcount, &st);
         }
 
         if (line[pos] == '\t') {
@@ -587,6 +651,97 @@ static bool render_which_key_popup(const mag_editor *ed, mag_screen *scr,
     return true;
 }
 
+static bool render_info_popup(const mag_editor *ed, mag_screen *scr,
+                              size_t viewport_h) {
+    if (!ed->popup_visible || ed->popup_line_count == 0 || scr->width < 22 ||
+        viewport_h < 4) {
+        return false;
+    }
+
+    size_t max_rows = viewport_h - 2;
+    size_t shown =
+        ed->popup_line_count < max_rows ? ed->popup_line_count : max_rows;
+    bool truncated = (ed->popup_line_count > shown);
+    if (truncated && shown > 1) {
+        shown--;
+    }
+
+    const char *hdr =
+        ed->popup_title[0] != '\0' ? ed->popup_title : "info";
+    size_t inner_w = strlen(hdr) + 4;
+    for (size_t i = 0; i < shown; i++) {
+        size_t ll = strlen(ed->popup_lines[i]) + 2;
+        if (ll > inner_w) {
+            inner_w = ll;
+        }
+    }
+    size_t max_inner = scr->width > 6 ? scr->width - 6 : 16;
+    if (inner_w > max_inner) {
+        inner_w = max_inner;
+    }
+
+    size_t box_w = inner_w + 2;
+    size_t box_h = shown + 2 + (truncated ? 1 : 0);
+    if (box_h > viewport_h) {
+        return false;
+    }
+
+    size_t top = 1;
+    if (top + box_h > viewport_h) {
+        top = viewport_h - box_h;
+    }
+    size_t left = scr->width - box_w - 1;
+
+    mag_style border = style_wk_border();
+    mag_style title_st = style_wk_title();
+    mag_style body_st = style_wk_desc(false);
+
+    mag_screen_put_cell(scr, top, left, 0x256Du, border);
+    for (size_t c = 1; c + 1 < box_w; c++) {
+        mag_screen_put_cell(scr, top, left + c, 0x2500u, border);
+    }
+    mag_screen_put_cell(scr, top, left + box_w - 1, 0x256Eu, border);
+
+    char hdr_buf[140];
+    snprintf(hdr_buf, sizeof(hdr_buf), " %s ", hdr);
+    (void)mag_screen_put_str(scr, top, left + 2,
+                             inner_w > 2 ? inner_w - 2 : 0, hdr_buf, title_st);
+
+    for (size_t i = 0; i < shown; i++) {
+        size_t r = top + 1 + i;
+        mag_screen_put_cell(scr, r, left, 0x2502u, border);
+        for (size_t c = 1; c + 1 < box_w; c++) {
+            mag_screen_put_cell(scr, r, left + c, ' ', border);
+        }
+        mag_screen_put_cell(scr, r, left + box_w - 1, 0x2502u, border);
+        (void)mag_screen_put_str(scr, r, left + 2,
+                                 inner_w > 2 ? inner_w - 2 : 0,
+                                 ed->popup_lines[i], body_st);
+    }
+
+    if (truncated) {
+        size_t r = top + 1 + shown;
+        mag_screen_put_cell(scr, r, left, 0x2502u, border);
+        for (size_t c = 1; c + 1 < box_w; c++) {
+            mag_screen_put_cell(scr, r, left + c, ' ', border);
+        }
+        mag_screen_put_cell(scr, r, left + box_w - 1, 0x2502u, border);
+        char more[32];
+        snprintf(more, sizeof(more), "... (+%zu more)",
+                 ed->popup_line_count - shown);
+        (void)mag_screen_put_str(scr, r, left + 2,
+                                 inner_w > 2 ? inner_w - 2 : 0, more, title_st);
+    }
+
+    size_t bot = top + box_h - 1;
+    mag_screen_put_cell(scr, bot, left, 0x2570u, border);
+    for (size_t c = 1; c + 1 < box_w; c++) {
+        mag_screen_put_cell(scr, bot, left + c, 0x2500u, border);
+    }
+    mag_screen_put_cell(scr, bot, left + box_w - 1, 0x256Fu, border);
+    return true;
+}
+
 /* --------------------------------------------------------------------------
  * Public Renderer Entry Points
  * -------------------------------------------------------------------------- */
@@ -651,7 +806,8 @@ void mag_renderer_draw(mag_renderer *r, const mag_editor *ed, mag_screen *scr) {
         (r->last_gutter_width != gutter_w) || (r->last_mode != ed->mode) ||
         (ed->mode == MAG_MODE_SELECT) || (r->last_mode == MAG_MODE_SELECT) ||
         (r->last_sel_count != ec_sel_count(buf->sel)) ||
-        (ec_sel_count(buf->sel) > 1) || r->last_had_which_key;
+        (ec_sel_count(buf->sel) > 1) || r->last_had_which_key ||
+        r->last_had_popup || ed->popup_visible;
 
     r->last_rows_painted = 0;
 
@@ -707,6 +863,12 @@ void mag_renderer_draw(mag_renderer *r, const mag_editor *ed, mag_screen *scr) {
     }
     r->last_which_key_visible = wk_visible;
 
+    bool popup_visible = false;
+    if (ed->popup_visible) {
+        popup_visible = render_info_popup(ed, scr, viewport_h);
+    }
+    r->last_popup_visible = popup_visible;
+
     /* Cursor placement & mode-aware DECSCUSR shape. */
     if (ed->mode == MAG_MODE_COMMAND) {
         mag_screen_set_cursor(scr, cmd_row, cmd_cursor_col, true,
@@ -738,5 +900,6 @@ void mag_renderer_draw(mag_renderer *r, const mag_editor *ed, mag_screen *scr) {
     r->last_primary_anchor = pcur.anchor;
     r->last_primary_head = pcur.head;
     r->last_had_which_key = wk_visible;
+    r->last_had_popup = popup_visible;
     r->force_full = false;
 }
