@@ -242,6 +242,8 @@ struct mag_editor {
     void *shell_ctx;
     mag_event_handler_fn event_handler;
     void *event_ctx;
+    mag_event_handler_fn syntax_handler;
+    void *syntax_ctx;
 };
 
 mag_editor *mag_editor_create(size_t view_width, size_t view_height);

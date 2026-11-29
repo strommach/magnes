@@ -2,6 +2,7 @@
 
 #include "nav.h"
 #include "pipe.h"
+#include "syntax.h"
 #include "term.h"
 
 #include <dirent.h>
@@ -1527,6 +1528,49 @@ static int l_mag_version(lua_State *L) {
     return 1;
 }
 
+static int l_mag_syntax_register(lua_State *L) {
+    mag_lua *ml = get_host(L);
+    const char *ext = luaL_checkstring(L, 1);
+    const char *lang = luaL_checkstring(L, 2);
+    mag_syntax *syn = (mag_syntax *)ml->ed->syntax_ctx;
+    if (syn == NULL) {
+        lua_pushboolean(L, 0);
+        return 1;
+    }
+    mag_status st = mag_syntax_register_ext(syn, ext, lang);
+    if (st == MAG_OK) {
+        mag_buffer *cur = mag_editor_current_buf(ml->ed);
+        if (cur != NULL) {
+            (void)mag_syntax_highlight_buffer(syn, cur);
+        }
+    }
+    lua_pushboolean(L, st == MAG_OK ? 1 : 0);
+    return 1;
+}
+
+static int l_mag_syntax_info(lua_State *L) {
+    mag_lua *ml = get_host(L);
+    mag_syntax *syn = (mag_syntax *)ml->ed->syntax_ctx;
+    mag_buffer *cur = mag_editor_current_buf(ml->ed);
+    lua_createtable(L, 0, 3);
+    const char *lang =
+        (syn != NULL && cur != NULL) ? mag_syntax_buffer_lang(syn, cur) : NULL;
+    mag_syntax_backend bk = (syn != NULL && cur != NULL)
+                                ? mag_syntax_buffer_backend(syn, cur)
+                                : MAG_SYNTAX_NONE;
+    if (lang != NULL) {
+        lua_pushstring(L, lang);
+    } else {
+        lua_pushnil(L);
+    }
+    lua_setfield(L, -2, "lang");
+    lua_pushstring(L, mag_syntax_backend_name(bk));
+    lua_setfield(L, -2, "backend");
+    lua_pushboolean(L, (syn != NULL && mag_syntax_has_treesitter(syn)) ? 1 : 0);
+    lua_setfield(L, -2, "treesitter_loaded");
+    return 1;
+}
+
 static const luaL_Reg mag_global_funcs[] = {
     {"map", l_mag_map},
     {"group", l_mag_group},
@@ -1549,6 +1593,8 @@ static const luaL_Reg mag_global_funcs[] = {
     {"buf", l_mag_buf},
     {"buffers", l_mag_buffers},
     {"new_scratch", l_mag_new_scratch},
+    {"syntax_register", l_mag_syntax_register},
+    {"syntax_info", l_mag_syntax_info},
     {"version", l_mag_version},
     {NULL, NULL}};
 

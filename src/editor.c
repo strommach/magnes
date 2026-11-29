@@ -3489,28 +3489,39 @@ void mag_editor_register_default_keymaps(mag_editor *ed) {
     (void)mag_keymap_bind_command(km, N, "<Space>q", "q", "quit");
 }
 
+static void editor_dispatch_event(mag_editor *ed, mag_event_kind kind,
+                                  uint64_t buf_id, const ec_edit_delta *delta,
+                                  mag_mode prev_mode) {
+    if (ed == NULL) {
+        return;
+    }
+    if (ed->syntax_handler != NULL) {
+        ed->syntax_handler(ed, kind, buf_id, delta, prev_mode, ed->syntax_ctx);
+    }
+    if (ed->event_handler != NULL) {
+        ed->event_handler(ed, kind, buf_id, delta, prev_mode, ed->event_ctx);
+    }
+}
+
 static void editor_buf_doc_change_hook(mag_buffer *buf,
                                        const ec_edit_delta *delta, void *ctx) {
     mag_editor *ed = (mag_editor *)ctx;
-    if (ed != NULL && ed->event_handler != NULL && buf != NULL) {
-        ed->event_handler(ed, MAG_EVT_BUF_CHANGE, buf->id, delta, ed->mode,
-                          ed->event_ctx);
+    if (ed != NULL && buf != NULL) {
+        editor_dispatch_event(ed, MAG_EVT_BUF_CHANGE, buf->id, delta, ed->mode);
     }
 }
 
 static void editor_buf_open_hook(mag_buffer *buf, void *ctx) {
     mag_editor *ed = (mag_editor *)ctx;
-    if (ed != NULL && ed->event_handler != NULL && buf != NULL) {
-        ed->event_handler(ed, MAG_EVT_BUF_OPEN, buf->id, NULL, ed->mode,
-                          ed->event_ctx);
+    if (ed != NULL && buf != NULL) {
+        editor_dispatch_event(ed, MAG_EVT_BUF_OPEN, buf->id, NULL, ed->mode);
     }
 }
 
 static void editor_buf_save_hook(mag_buffer *buf, void *ctx) {
     mag_editor *ed = (mag_editor *)ctx;
-    if (ed != NULL && ed->event_handler != NULL && buf != NULL) {
-        ed->event_handler(ed, MAG_EVT_BUF_SAVE, buf->id, NULL, ed->mode,
-                          ed->event_ctx);
+    if (ed != NULL && buf != NULL) {
+        editor_dispatch_event(ed, MAG_EVT_BUF_SAVE, buf->id, NULL, ed->mode);
     }
 }
 
@@ -3645,12 +3656,12 @@ void mag_editor_handle_key(mag_editor *ed, mag_key key) {
         handle_modal_key(ed, key);
     }
 
-    if (ed->event_handler != NULL) {
+    if (ed->event_handler != NULL || ed->syntax_handler != NULL) {
         mag_buffer *cur_buf = mag_editor_current_buf(ed);
         uint64_t cur_buf_id = cur_buf != NULL ? cur_buf->id : 0;
         if (ed->mode != prev_mode) {
-            ed->event_handler(ed, MAG_EVT_MODE_CHANGE, cur_buf_id, NULL,
-                              prev_mode, ed->event_ctx);
+            editor_dispatch_event(ed, MAG_EVT_MODE_CHANGE, cur_buf_id, NULL,
+                                  prev_mode);
         }
         size_t cur_head =
             cur_buf != NULL
@@ -3658,8 +3669,8 @@ void mag_editor_handle_key(mag_editor *ed, mag_key key) {
                       .head
                 : 0;
         if (cur_buf_id != prev_buf_id || cur_head != prev_head) {
-            ed->event_handler(ed, MAG_EVT_CURSOR_MOVE, cur_buf_id, NULL,
-                              ed->mode, ed->event_ctx);
+            editor_dispatch_event(ed, MAG_EVT_CURSOR_MOVE, cur_buf_id, NULL,
+                                  ed->mode);
         }
     }
 }

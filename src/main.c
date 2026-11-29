@@ -4,6 +4,7 @@
 #include "nav.h"
 #include "pipe.h"
 #include "render.h"
+#include "syntax.h"
 #include "term.h"
 
 #include <stdio.h>
@@ -55,6 +56,9 @@ static int run_interactive(int file_count, char **files, bool load_config) {
     }
 
     mag_pipe_attach(ed);
+
+    mag_syntax *syn = mag_syntax_create();
+    mag_syntax_attach(ed, syn);
 
     if (file_count > 0) {
         mag_buffer *initial = mag_editor_current_buf(ed);
@@ -117,6 +121,8 @@ static int run_interactive(int file_count, char **files, bool load_config) {
     }
 
     mag_lua_destroy(lua);
+    mag_syntax_attach(ed, NULL);
+    mag_syntax_destroy(syn);
     mag_editor_destroy(ed);
     mag_screen_destroy(scr);
     mag_term_destroy(term);

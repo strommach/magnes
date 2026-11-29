@@ -58,3 +58,13 @@ mag.cmd("BufInfo", function()
         b:is_dirty() and " [+]" or ""
     ))
 end, "Show current buffer metrics")
+
+mag.cmd("Syntax", function()
+    local info = mag.syntax_info()
+    mag.notify(string.format(
+        "syntax: lang=%s backend=%s (tree-sitter=%s)",
+        info.lang or "none",
+        info.backend or "none",
+        info.treesitter_loaded and "yes" or "no"
+    ))
+end, "Show active syntax language and backend")
