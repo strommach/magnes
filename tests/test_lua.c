@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static char *copy_doc_str(const mag_editor *ed) {
@@ -140,8 +141,102 @@ MAG_TEST(lua_default_runtime_script_and_pipe_integration) {
     (void)unlink(path);
 }
 
+MAG_TEST(lua_plugin_events_extmarks_popup_async_spawn_and_autoload) {
+    mag_editor *ed = mag_editor_create(80, 24);
+    MAG_ASSERT(ed != NULL);
+    mag_pipe_attach(ed);
+
+    mag_lua *ml = mag_lua_create(ed);
+    MAG_ASSERT(ml != NULL);
+
+    /* 1. Lifecycle events (BufChange with delta, ModeChange, CursorMove) +
+     *    extmark highlights + floating popup. */
+    const char *plugin_code =
+        "events = {}\n"
+        "last_delta = nil\n"
+        "local id1 = mag.on('BufChange', function(ev)\n"
+        "  events[#events + 1] = ev.event\n"
+        "  last_delta = ev.delta\n"
+        "  ev.buf:clear_marks('syntax')\n"
+        "  if ev.buf:byte_len() >= 3 then\n"
+        "    ev.buf:add_mark('syntax', 0, 3, 'keyword')\n"
+        "  end\n"
+        "end)\n"
+        "local id2 = mag.on('ModeChange', function(ev)\n"
+        "  events[#events + 1] = ev.old_mode .. '->' .. ev.mode\n"
+        "end)\n"
+        "assert(id1 > 0 and id2 > id1)\n"
+        "mag.popup('LSP Hover', {'fn foo(x: i32) -> i32', 'Adds one.'})\n";
+
+    MAG_ASSERT_EQ_INT(mag_lua_exec_string(ml, plugin_code, "plugin"), MAG_OK);
+    MAG_ASSERT(ed->popup_visible);
+    MAG_ASSERT_STR_EQ(ed->popup_title, "LSP Hover");
+    MAG_ASSERT_EQ_SIZE(ed->popup_line_count, 2);
+
+    /* Dismiss popup via <Esc>, enter insert mode, type "let x = 1", exit. */
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "<Esc>ilet x = 1<Esc>"), MAG_OK);
+    MAG_ASSERT(!ed->popup_visible);
+
+    const char *verify_ev =
+        "assert(last_delta ~= nil and last_delta.new_end_byte > 0)\n"
+        "local ms = mag.buf():marks(0, 10, 'syntax')\n"
+        "assert(#ms == 1 and ms[1].start == 0 and ms[1]['end'] == 3)\n"
+        "local saw_mode = false\n"
+        "for _, e in ipairs(events) do\n"
+        "  if e == 'NORMAL->INSERT' then saw_mode = true end\n"
+        "end\n"
+        "assert(saw_mode)\n";
+    MAG_ASSERT_EQ_INT(mag_lua_exec_string(ml, verify_ev, "verify_ev"), MAG_OK);
+
+    /* 2. Non-blocking async mag.spawn (simulating an interactive LSP/echo server). */
+    const char *spawn_code =
+        "got_out = ''\n"
+        "got_exit = -1\n"
+        "proc = mag.spawn('tr a-z A-Z', {\n"
+        "  on_stdout = function(chunk) got_out = got_out .. chunk end,\n"
+        "  on_exit = function(code) got_exit = code end,\n"
+        "})\n"
+        "assert(proc:pid() > 0)\n"
+        "assert(proc:write('hello lsp\\n'))\n"
+        "proc:close_stdin()\n";
+    MAG_ASSERT_EQ_INT(mag_lua_exec_string(ml, spawn_code, "spawn"), MAG_OK);
+
+    /* Drain async job until exit (bounded poll loop). */
+    for (int i = 0; i < 40 && mag_lua_active_jobs(ml) > 0; i++) {
+        (void)mag_lua_poll_jobs(ml, 25);
+    }
+    MAG_ASSERT_EQ_SIZE(mag_lua_active_jobs(ml), 0);
+    MAG_ASSERT_EQ_INT(
+        mag_lua_exec_string(
+            ml, "assert(got_out == 'HELLO LSP\\n' and got_exit == 0)",
+            "verify_spawn"),
+        MAG_OK);
+
+    /* 3. Plugin directory autoloader (~/.config/mag/plugins/). */
+    char pdir[256];
+    char pfile[300];
+    snprintf(pdir, sizeof(pdir), "/tmp/magnes_plugins_%ld", (long)getpid());
+    snprintf(pfile, sizeof(pfile), "%s/01_demo.lua", pdir);
+    (void)mkdir(pdir, 0755);
+    FILE *fp = fopen(pfile, "wb");
+    MAG_ASSERT(fp != NULL);
+    fputs("mag.cmd('PluginPing', function() mag.notify('pong') end, 'ping')\n",
+          fp);
+    fclose(fp);
+
+    MAG_ASSERT_EQ_INT(mag_lua_load_plugins_dir(ml, pdir), MAG_OK);
+    MAG_ASSERT_EQ_INT(mag_editor_exec_command(ed, "PluginPing"), MAG_OK);
+    MAG_ASSERT_STR_EQ(ed->status_msg, "pong");
+
+    (void)unlink(pfile);
+    (void)rmdir(pdir);
+    mag_lua_destroy(ml);
+    mag_editor_destroy(ed);
+}
+
 int main(void) {
     MAG_RUN_TEST(lua_keymap_which_key_commands_and_buffer_api);
     MAG_RUN_TEST(lua_default_runtime_script_and_pipe_integration);
+    MAG_RUN_TEST(lua_plugin_events_extmarks_popup_async_spawn_and_autoload);
     MAG_TEST_SUMMARY();
 }

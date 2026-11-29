@@ -98,10 +98,14 @@ static int run_interactive(int file_count, char **files, bool load_config) {
         mag_renderer_draw(&renderer, ed, scr);
         (void)mag_term_flush(term, scr);
 
+        int poll_ms = (lua != NULL && mag_lua_active_jobs(lua) > 0) ? 15 : 100;
         mag_key key;
         bool resized = false;
-        if (mag_term_poll_key(term, 100, &key, &resized)) {
+        if (mag_term_poll_key(term, poll_ms, &key, &resized)) {
             mag_editor_handle_key(ed, key);
+        }
+        if (lua != NULL && mag_lua_active_jobs(lua) > 0) {
+            (void)mag_lua_poll_jobs(lua, 0);
         }
         if (resized) {
             (void)mag_term_get_size(term, &width, &height);

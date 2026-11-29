@@ -64,16 +64,30 @@ cmake --install build-cmake --prefix ~/.local
 | `<Space>w` / `<Space>q` | Save / Quit |
 | `<Space>p` | Pipe helpers from `runtime/default_init.lua` (`s` sort, `u` unique, `j` `jq`, `t` trim) |
 
-## Lua Configuration (`~/.config/mag/init.lua`)
+## Lua Configuration & Plugins (`~/.config/mag/`)
+
+Magnes automatically loads:
+1. `runtime/default_init.lua`
+2. `~/.config/mag/plugins/*.lua` (and adds `~/.config/mag/plugins/` to `package.path`)
+3. `~/.config/mag/init.lua`
 
 ```lua
+-- Keymaps & which-key groups
 mag.group("n", "<Space>c", "custom")
+mag.map("n", "<Space>cf", function() mag.pipe("clang-format") end, "format selection")
 
-mag.map("n", "<Space>cf", function()
-    mag.pipe("clang-format")
-end, "format selection")
+-- Custom commands
+mag.cmd("WordCount", function() mag.pipe_run("wc -w") end, "Count words")
 
-mag.cmd("WordCount", function()
-    mag.pipe_run("wc -w")
-end, "Count words in selection or line")
+-- Lifecycle events + extmark highlights (syntax/diagnostics)
+mag.on("BufChange", function(ev)
+    -- ev.buf, ev.delta (TSInputEdit-compatible byte & line/col delta)
+    ev.buf:clear_marks("diag")
+end)
+
+-- Async background processes (e.g. LSP servers, linters) + floating popups
+local lsp = mag.spawn({ "clangd", "--log=error" }, {
+    on_stdout = function(chunk) mag.popup("LSP", chunk) end,
+    on_exit = function(code) mag.notify("lsp exited: " .. code) end,
+})
 ```
