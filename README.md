@@ -1,19 +1,19 @@
 # Magnes (`mag`)
 
-**Magnes (`mag`)** is a clean-room, minimalist modal terminal editor written in strict C99 and powered by [`editcore`](vendor/editcore) (`libeditcore`) and embedded LuaJIT.
+**Magnes (`mag`)** is a clean-room, minimalist modal terminal editor written in strict C99 and powered by [`editcore`](vendor/editcore) (`libeditcore`), [`iridium`](vendor/iridium), [`rigel`](vendor/rigel), and embedded LuaJIT.
 
 ## Highlights
 
 - **Huge-File Ready:** Opens files via `mmap` + `ec_doc_create_borrowed` with atomic `mkstemp`/`fsync`/`rename` saves.
 - **Ergonomic Modal UX:** Normal / Insert / Select / Command modes with built-in Kakoune-style floating `which-key` popups generated directly from the live keymap trie.
 - **Deadlock-Free Shell Pipes:** Kakoune-style `|cmd<CR>` (multi-cursor atomic filter), `!cmd<CR>` (insert stdout), and `<M-|>cmd<CR>` (run into statusline or `*shell*` scratch buffer) backed by non-blocking `poll()`.
-- **Fast Navigation:** Native `rg` + `fzf` integration for files (`<Space>f`), live grep (`<Space>/`), and MRU buffer switching/closing (`<Space>b`).
+- **Builtin Fast Navigation:** Zero-dependency floating modal pickers powered by vendored [`iridium`](vendor/iridium) and [`rigel`](vendor/rigel) with live preview and match highlighting for files (`<Space>f`), live regex grep (`<Space>/`), and MRU buffer switching/closing (`<Space>b`).
 - **Lightweight Syntax Highlighting:** Out-of-the-box highlighting for C, C++, Java, Python, JS/TS, Odin, Go, Rust, C#, Ruby, and Lua with automatic on-demand `dlopen` Tree-sitter upgrade—see [docs/SYNTAX.md](docs/SYNTAX.md).
 - **Lightweight LuaJIT Config & Plugins:** Configure keymaps, commands, lifecycle events, extmarks, popups, and async subprocesses (LSP-ready) in `~/.config/mag/`.
 
 ## Building & Testing
 
-Requires a C99 compiler (`clang` or `gcc`), `make` (or `cmake`), and `luajit` (discoverable via `pkg-config`). Optional runtime tools for navigation: `rg` and `fzf`.
+Requires a C99 compiler (`clang` or `gcc`), `make` (or `cmake`), and `luajit` (discoverable via `pkg-config`). No external CLI tools are required for file finding or live grep.
 
 ### Make
 
@@ -60,7 +60,7 @@ cmake --install build-cmake --prefix ~/.local
 | `m` (`mk`, `mj`, `m*`, `m/`, `mn`/`mp`, `m,`, `md`, `mf`, `ml`) | Multi-cursor hub (`which-key`): spawn, cycle main, keep primary, drop primary/first/last |
 | `\|cmd<CR>` / `!cmd<CR>` / `<M-\|>cmd<CR>` | Filter selection(s) / Insert stdout / Run to status or `*shell*` |
 | `:!<cmd>`, `:make [args]`, `:<PATH-cmd>` | Run arbitrary shell commands (e.g. `:make`, `:cc main.c -o main && ./main`) and view output |
-| `<Space>f` / `<Space>/` / `<Space>b` | File finder (`rg`+`fzf`) / Live grep / MRU buffer switcher (`<C-d>` closes) |
+| `<Space>f` / `<Space>/` / `<Space>b` | Builtin file finder (`iridium`+`rigel`) / Live grep (`rigel`) / MRU buffer switcher (`<C-d>` closes) |
 | `<Space><Space>`, `[b`, `]b` | Alternate / previous / next buffer |
 | `<Space>w` / `<Space>q` | Save / Quit |
 | `<Space>p` | Pipe helpers from `runtime/default_init.lua` (`s` sort, `u` unique, `j` `jq`, `t` trim) |
