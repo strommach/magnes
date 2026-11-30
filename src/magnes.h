@@ -22,9 +22,10 @@ typedef enum mag_status {
 
 const char *mag_version_string(void);
 const char *mag_editcore_version_string(void);
+const char *mag_rigel_version_string(void);
 const char *mag_lua_version_string(void);
 
-/* Verifies that linked libeditcore and embedded LuaJIT operate cleanly. */
+/* Verifies that linked libeditcore, iridium, rigel, and LuaJIT operate cleanly. */
 mag_status mag_runtime_selftest(void);
 
 #endif /* MAGNES_H */

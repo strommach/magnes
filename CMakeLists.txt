@@ -15,6 +15,30 @@ set(EDITCORE_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(EDITCORE_BUILD_BENCH OFF CACHE BOOL "" FORCE)
 add_subdirectory(vendor/editcore EXCLUDE_FROM_ALL)
 
+# Build vendored librigel (core + portable fs layer, excluding CLI main.c)
+add_library(rigel STATIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/vendor/rigel/src/rigel_literal.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/vendor/rigel/src/rigel_regex.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/vendor/rigel/src/rigel_core.c"
+    "${CMAKE_CURRENT_SOURCE_DIR}/vendor/rigel/src/rigel_fs.c"
+)
+target_include_directories(rigel
+    PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/vendor/rigel/include"
+    PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/vendor/rigel/src"
+)
+target_compile_definitions(rigel PRIVATE _POSIX_C_SOURCE=200809L)
+if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(rigel PRIVATE
+        -pedantic -Wall -Wextra -Werror -Wshadow -Wconversion
+        -Wstrict-prototypes -Wmissing-prototypes
+    )
+    if(MAGNES_ENABLE_SANITIZERS)
+        target_compile_options(rigel PRIVATE
+            -fsanitize=address,undefined -fno-omit-frame-pointer
+        )
+    endif()
+endif()
+
 # Locate LuaJIT (via pkg-config, with Homebrew/standard prefix fallback)
 find_package(PkgConfig QUIET)
 if(PkgConfig_FOUND)
@@ -70,11 +94,14 @@ set(MAGNES_LIB_SOURCES ${MAGNES_ALL_SOURCES})
 list(REMOVE_ITEM MAGNES_LIB_SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/src/main.c")
 
 add_library(magnes_core STATIC ${MAGNES_LIB_SOURCES})
-target_include_directories(magnes_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_include_directories(magnes_core PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    "${CMAKE_CURRENT_SOURCE_DIR}/vendor/iridium"
+)
 target_compile_definitions(magnes_core PRIVATE
     MAG_RUNTIME_DIR="${CMAKE_INSTALL_FULL_DATADIR}/magnes/runtime"
 )
-target_link_libraries(magnes_core PUBLIC editcore ${MAGNES_LUA_TARGET})
+target_link_libraries(magnes_core PUBLIC editcore rigel ${MAGNES_LUA_TARGET})
 if(UNIX AND NOT APPLE)
     target_link_libraries(magnes_core PUBLIC m dl)
 endif()

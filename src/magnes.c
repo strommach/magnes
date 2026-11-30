@@ -1,6 +1,8 @@
 #include "magnes.h"
 
 #include "editcore.h"
+#include "iridium.h"
+#include "rigel.h"
 
 #include <lauxlib.h>
 #include <lua.h>
@@ -24,6 +26,10 @@ const char *mag_version_string(void) {
 
 const char *mag_editcore_version_string(void) {
     return mag_ec_version;
+}
+
+const char *mag_rigel_version_string(void) {
+    return rigel_version();
 }
 
 const char *mag_lua_version_string(void) {
@@ -63,6 +69,25 @@ mag_status mag_runtime_selftest(void) {
 
     if (result != 42) {
         return MAG_ERR_LUA;
+    }
+
+    if (ird_score("nav", 3, "src/nav.c", 9, IRD_SMART_CASE, NULL) ==
+        IRD_SCORE_MIN) {
+        return MAG_ERR_NOT_FOUND;
+    }
+
+    rigel_status_t rerr = RIGEL_OK;
+    rigel_matcher_t *rm =
+        rigel_compile_cstr("magnes_[0-9]+", RIGEL_FLAG_SMART_CASE, &rerr);
+    if (rm == NULL || rerr != RIGEL_OK) {
+        rigel_matcher_free(rm);
+        return MAG_ERR_IO;
+    }
+    rigel_span_t rspan;
+    bool rfound = rigel_find_first(rm, "hello magnes_42!", 16, &rspan);
+    rigel_matcher_free(rm);
+    if (!rfound || rspan.start != 6 || rspan.end != 15) {
+        return MAG_ERR_NOT_FOUND;
     }
 
     return MAG_OK;

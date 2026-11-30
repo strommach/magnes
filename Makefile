@@ -18,8 +18,10 @@ OBJ_DIR     := $(BUILD_DIR)/obj
 REL_DIR     := $(BUILD_DIR)/release
 REL_OBJ_DIR := $(REL_DIR)/obj
 EC_OBJ_DIR  := $(BUILD_DIR)/editcore/obj
+RG_OBJ_DIR  := $(BUILD_DIR)/rigel/obj
 SAN_DIR     := $(BUILD_DIR)/san
 SAN_EC_DIR  := $(SAN_DIR)/editcore/obj
+SAN_RG_DIR  := $(SAN_DIR)/rigel/obj
 
 EC_DIR      := vendor/editcore
 EC_INC      := -I$(EC_DIR)/include -I$(EC_DIR)/src
@@ -28,6 +30,17 @@ EC_OBJS     := $(patsubst $(EC_DIR)/src/%.c,$(EC_OBJ_DIR)/%.o,$(EC_SRCS))
 EC_SAN_OBJS := $(patsubst $(EC_DIR)/src/%.c,$(SAN_EC_DIR)/%.o,$(EC_SRCS))
 EC_LIB      := $(BUILD_DIR)/editcore/libeditcore.a
 EC_SAN_LIB  := $(SAN_DIR)/editcore/libeditcore.a
+
+IRD_DIR     := vendor/iridium
+
+RG_DIR      := vendor/rigel
+RG_INC      := -I$(RG_DIR)/include -I$(RG_DIR)/src
+RG_SRCS     := $(RG_DIR)/src/rigel_literal.c $(RG_DIR)/src/rigel_regex.c \
+               $(RG_DIR)/src/rigel_core.c $(RG_DIR)/src/rigel_fs.c
+RG_OBJS     := $(patsubst $(RG_DIR)/src/%.c,$(RG_OBJ_DIR)/%.o,$(RG_SRCS))
+RG_SAN_OBJS := $(patsubst $(RG_DIR)/src/%.c,$(SAN_RG_DIR)/%.o,$(RG_SRCS))
+RG_LIB      := $(BUILD_DIR)/rigel/librigel.a
+RG_SAN_LIB  := $(SAN_DIR)/rigel/librigel.a
 
 LUA_PC := $(shell pkg-config --exists luajit && echo luajit || (pkg-config --exists lua && echo lua || echo ""))
 ifneq ($(LUA_PC),)
@@ -50,7 +63,7 @@ else
 endif
 
 MAG_DEFS     := -DMAG_RUNTIME_DIR=\"$(DATADIR)/runtime\"
-MAG_INC      := -Isrc -I$(EC_DIR)/include $(LUA_CFLAGS) $(MAG_DEFS)
+MAG_INC      := -Isrc -I$(EC_DIR)/include -I$(IRD_DIR) -I$(RG_DIR)/include $(LUA_CFLAGS) $(MAG_DEFS)
 MAG_ALL_SRCS := $(wildcard src/*.c)
 MAG_LIB_SRCS := $(filter-out src/main.c,$(MAG_ALL_SRCS))
 MAG_LIB_OBJS := $(patsubst src/%.c,$(OBJ_DIR)/%.o,$(MAG_LIB_SRCS))
@@ -76,7 +89,7 @@ bin: $(MAG_BIN)
 
 release: $(MAG_REL_BIN)
 
-$(OBJ_DIR) $(REL_OBJ_DIR) $(EC_OBJ_DIR) $(SAN_DIR) $(SAN_EC_DIR):
+$(OBJ_DIR) $(REL_OBJ_DIR) $(EC_OBJ_DIR) $(RG_OBJ_DIR) $(SAN_DIR) $(SAN_EC_DIR) $(SAN_RG_DIR):
 	@mkdir -p $@
 
 # libeditcore (built out-of-tree inside build/ so vendor/editcore stays clean)
@@ -92,14 +105,27 @@ $(EC_LIB): $(EC_OBJS)
 $(EC_SAN_LIB): $(EC_SAN_OBJS)
 	$(AR) rcs $@ $(EC_SAN_OBJS)
 
+# librigel (built out-of-tree inside build/ so vendor/rigel stays clean)
+$(RG_OBJ_DIR)/%.o: $(RG_DIR)/src/%.c $(RG_DIR)/include/rigel.h $(RG_DIR)/include/rigel_fs.h $(RG_DIR)/src/rigel_internal.h | $(RG_OBJ_DIR)
+	$(CC) $(CFLAGS_BASE) $(CFLAGS_OPT) $(RG_INC) -c $< -o $@
+
+$(SAN_RG_DIR)/%.o: $(RG_DIR)/src/%.c $(RG_DIR)/include/rigel.h $(RG_DIR)/include/rigel_fs.h $(RG_DIR)/src/rigel_internal.h | $(SAN_RG_DIR)
+	$(CC) $(CFLAGS_BASE) $(CFLAGS_SAN) $(RG_INC) -c $< -o $@
+
+$(RG_LIB): $(RG_OBJS)
+	$(AR) rcs $@ $(RG_OBJS)
+
+$(RG_SAN_LIB): $(RG_SAN_OBJS)
+	$(AR) rcs $@ $(RG_SAN_OBJS)
+
 # magnes core static library (debug, release, sanitizer)
-$(OBJ_DIR)/%.o: src/%.c $(wildcard src/*.h) $(EC_DIR)/include/editcore.h | $(OBJ_DIR)
+$(OBJ_DIR)/%.o: src/%.c $(wildcard src/*.h) $(EC_DIR)/include/editcore.h $(IRD_DIR)/iridium.h $(RG_DIR)/include/rigel.h $(RG_DIR)/include/rigel_fs.h | $(OBJ_DIR)
 	$(CC) $(CFLAGS_BASE) $(CFLAGS_DBG) $(MAG_INC) -c $< -o $@
 
-$(REL_OBJ_DIR)/%.o: src/%.c $(wildcard src/*.h) $(EC_DIR)/include/editcore.h | $(REL_OBJ_DIR)
+$(REL_OBJ_DIR)/%.o: src/%.c $(wildcard src/*.h) $(EC_DIR)/include/editcore.h $(IRD_DIR)/iridium.h $(RG_DIR)/include/rigel.h $(RG_DIR)/include/rigel_fs.h | $(REL_OBJ_DIR)
 	$(CC) $(CFLAGS_BASE) $(CFLAGS_OPT) $(MAG_INC) -c $< -o $@
 
-$(SAN_DIR)/%.o: src/%.c $(wildcard src/*.h) $(EC_DIR)/include/editcore.h | $(SAN_DIR)
+$(SAN_DIR)/%.o: src/%.c $(wildcard src/*.h) $(EC_DIR)/include/editcore.h $(IRD_DIR)/iridium.h $(RG_DIR)/include/rigel.h $(RG_DIR)/include/rigel_fs.h | $(SAN_DIR)
 	$(CC) $(CFLAGS_BASE) $(CFLAGS_SAN) $(MAG_INC) -c $< -o $@
 
 $(MAG_LIB): $(MAG_LIB_OBJS)
@@ -112,11 +138,11 @@ $(MAG_SAN_LIB): $(MAG_SAN_OBJS)
 	$(AR) rcs $@ $(MAG_SAN_OBJS)
 
 # mag executables
-$(MAG_BIN): $(MAG_MAIN_OBJ) $(MAG_LIB) $(EC_LIB)
-	$(CC) $(CFLAGS_BASE) $(CFLAGS_DBG) $(MAG_MAIN_OBJ) $(MAG_LIB) $(EC_LIB) $(LUA_LIBS) $(PLATFORM_LIBS) -o $@
+$(MAG_BIN): $(MAG_MAIN_OBJ) $(MAG_LIB) $(EC_LIB) $(RG_LIB)
+	$(CC) $(CFLAGS_BASE) $(CFLAGS_DBG) $(MAG_MAIN_OBJ) $(MAG_LIB) $(EC_LIB) $(RG_LIB) $(LUA_LIBS) $(PLATFORM_LIBS) -o $@
 
-$(MAG_REL_BIN): $(MAG_REL_MAIN) $(MAG_REL_LIB) $(EC_LIB)
-	$(CC) $(CFLAGS_BASE) $(CFLAGS_OPT) $(MAG_REL_MAIN) $(MAG_REL_LIB) $(EC_LIB) $(LUA_LIBS) $(PLATFORM_LIBS) -o $@
+$(MAG_REL_BIN): $(MAG_REL_MAIN) $(MAG_REL_LIB) $(EC_LIB) $(RG_LIB)
+	$(CC) $(CFLAGS_BASE) $(CFLAGS_OPT) $(MAG_REL_MAIN) $(MAG_REL_LIB) $(EC_LIB) $(RG_LIB) $(LUA_LIBS) $(PLATFORM_LIBS) -o $@
 
 install: release
 	@mkdir -p "$(DESTDIR)$(BINDIR)" "$(DESTDIR)$(DATADIR)/runtime"
@@ -130,11 +156,11 @@ uninstall:
 	@echo "Uninstalled mag from $(DESTDIR)$(PREFIX)"
 
 # tests
-$(BUILD_DIR)/test_%: tests/test_%.c $(wildcard tests/*.h) $(MAG_LIB) $(EC_LIB) | $(OBJ_DIR)
-	$(CC) $(CFLAGS_BASE) $(CFLAGS_DBG) $(MAG_INC) -Itests $< $(MAG_LIB) $(EC_LIB) $(LUA_LIBS) $(PLATFORM_LIBS) -o $@
+$(BUILD_DIR)/test_%: tests/test_%.c $(wildcard tests/*.h) $(MAG_LIB) $(EC_LIB) $(RG_LIB) | $(OBJ_DIR)
+	$(CC) $(CFLAGS_BASE) $(CFLAGS_DBG) $(MAG_INC) -Itests $< $(MAG_LIB) $(EC_LIB) $(RG_LIB) $(LUA_LIBS) $(PLATFORM_LIBS) -o $@
 
-$(SAN_DIR)/test_%: tests/test_%.c $(wildcard tests/*.h) $(MAG_SAN_LIB) $(EC_SAN_LIB) | $(SAN_DIR)
-	$(CC) $(CFLAGS_BASE) $(CFLAGS_SAN) $(MAG_INC) -Itests $< $(MAG_SAN_LIB) $(EC_SAN_LIB) $(LUA_LIBS) $(PLATFORM_LIBS) -o $@
+$(SAN_DIR)/test_%: tests/test_%.c $(wildcard tests/*.h) $(MAG_SAN_LIB) $(EC_SAN_LIB) $(RG_SAN_LIB) | $(SAN_DIR)
+	$(CC) $(CFLAGS_BASE) $(CFLAGS_SAN) $(MAG_INC) -Itests $< $(MAG_SAN_LIB) $(EC_SAN_LIB) $(RG_SAN_LIB) $(LUA_LIBS) $(PLATFORM_LIBS) -o $@
 
 test: $(TEST_BINS)
 	@if [ -z "$(TEST_BINS)" ]; then \

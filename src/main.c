@@ -19,12 +19,13 @@ static void print_usage(FILE *out) {
             "  -v, --version      Print version information\n"
             "  -h, --help         Show this help message\n"
             "      --no-config    Skip loading runtime and user init.lua\n"
-            "      --selftest     Verify editcore and LuaJIT runtime linkage\n");
+            "      --selftest     Verify editcore, iridium, rigel, and LuaJIT linkage\n");
 }
 
 static void print_version(void) {
-    printf("mag %s (editcore %s, %s)\n", mag_version_string(),
-           mag_editcore_version_string(), mag_lua_version_string());
+    printf("mag %s (editcore %s, rigel %s, %s)\n", mag_version_string(),
+           mag_editcore_version_string(), mag_rigel_version_string(),
+           mag_lua_version_string());
 }
 
 static int run_interactive(int file_count, char **files, bool load_config) {
@@ -166,8 +167,9 @@ int main(int argc, char **argv) {
                         (int)st);
                 return 1;
             }
-            printf("mag: runtime selftest ok (editcore %s, %s)\n",
-                   mag_editcore_version_string(), mag_lua_version_string());
+            printf("mag: runtime selftest ok (editcore %s, rigel %s, %s)\n",
+                   mag_editcore_version_string(), mag_rigel_version_string(),
+                   mag_lua_version_string());
             return 0;
         }
         if (arg[0] == '-' && arg[1] != '\0') {
