@@ -22,12 +22,14 @@ typedef struct mag_renderer {
     size_t last_primary_head;
     bool last_had_which_key;
     bool last_had_popup;
+    bool last_had_picker;
     bool force_full;
 
     /* Telemetry for tests/diagnostics: viewport rows repainted on last draw. */
     size_t last_rows_painted;
     bool last_which_key_visible;
     bool last_popup_visible;
+    bool last_picker_visible;
 } mag_renderer;
 
 void mag_renderer_init(mag_renderer *r);

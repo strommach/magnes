@@ -1,4 +1,5 @@
 #include "render.h"
+#include "nav.h"
 #include "test_harness.h"
 
 #include <string.h>
@@ -180,9 +181,88 @@ MAG_TEST(extmark_syntax_diag_highlights_and_info_popup) {
     mag_editor_destroy(ed);
 }
 
+MAG_TEST(floating_builtin_picker_modal_and_preview_rendering) {
+    mag_editor *ed = mag_editor_create(110, 24);
+    mag_screen *scr = mag_screen_create(110, 26);
+    mag_renderer r;
+    mag_renderer_init(&r);
+    MAG_ASSERT(ed != NULL && scr != NULL);
+
+    mag_nav_ctx nav_ctx;
+    mag_nav_init(&nav_ctx);
+    mag_nav_attach(ed, &nav_ctx);
+
+    mag_buffer *b = mag_bufmgr_new_empty(ed->bufmgr, "picker_demo.c", false);
+    MAG_ASSERT(b != NULL);
+    MAG_ASSERT_EQ_INT(
+        ec_doc_insert(b->doc, 0, "int preview_sentinel(void) { return 7; }\n",
+                      41),
+        EC_OK);
+
+    /* Open buffer picker and type a fuzzy query. */
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "<Space>bpdemo"), MAG_OK);
+    mag_renderer_draw(&r, ed, scr);
+    MAG_ASSERT(r.last_picker_visible);
+    MAG_ASSERT_EQ_INT(scr->cursor_shape, MAG_CURSOR_BAR);
+
+    bool found_title = false;
+    bool found_prompt = false;
+    bool found_item = false;
+    bool found_preview = false;
+    bool found_amber_hl = false;
+
+    char line[128];
+    for (size_t row = 0; row < scr->height; row++) {
+        extract_row_ascii(scr, row, line, sizeof(line));
+        if (strstr(line, "Buffers (iridium)") != NULL) {
+            found_title = true;
+        }
+        if (strstr(line, "buffers> pdemo") != NULL) {
+            found_prompt = true;
+            MAG_ASSERT_EQ_SIZE(scr->cursor_row, row);
+        }
+        if (strstr(line, "picker_demo.c") != NULL) {
+            found_item = true;
+            for (size_t c = 0; c < scr->width; c++) {
+                const mag_cell *cell = mag_screen_get_back(scr, row, c);
+                if (cell != NULL && cell->cp == 'p' &&
+                    cell->style.fg.is_set && cell->style.fg.r == 249 &&
+                    cell->style.fg.g == 226 && cell->style.fg.b == 175 &&
+                    (cell->style.attrs & MAG_ATTR_BOLD) != 0) {
+                    found_amber_hl = true;
+                }
+            }
+        }
+        if (strstr(line, "preview_sentinel") != NULL) {
+            found_preview = true;
+        }
+    }
+    MAG_ASSERT(found_title);
+    MAG_ASSERT(found_prompt);
+    MAG_ASSERT(found_item);
+    MAG_ASSERT(found_preview);
+    MAG_ASSERT(found_amber_hl);
+
+    /* Narrow screen collapses preview cleanly without crashing. */
+    MAG_ASSERT_EQ_INT(mag_screen_resize(scr, 64, 16), MAG_OK);
+    mag_renderer_draw(&r, ed, scr);
+    MAG_ASSERT(r.last_picker_visible);
+
+    /* <Esc> closes picker and triggers clean viewport repaint. */
+    MAG_ASSERT_EQ_INT(mag_editor_feed_keys(ed, "<Esc>"), MAG_OK);
+    mag_renderer_draw(&r, ed, scr);
+    MAG_ASSERT(!r.last_picker_visible);
+    MAG_ASSERT(r.last_rows_painted > 0);
+
+    mag_screen_destroy(scr);
+    mag_editor_destroy(ed);
+    mag_nav_cleanup(&nav_ctx);
+}
+
 int main(void) {
     MAG_RUN_TEST(damage_driven_single_line_redraw_and_statusline);
     MAG_RUN_TEST(floating_which_key_card_and_command_prompt_rendering);
     MAG_RUN_TEST(extmark_syntax_diag_highlights_and_info_popup);
+    MAG_RUN_TEST(floating_builtin_picker_modal_and_preview_rendering);
     MAG_TEST_SUMMARY();
 }

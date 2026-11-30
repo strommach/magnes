@@ -1,4 +1,5 @@
 #include "render.h"
+#include "nav.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -743,6 +744,386 @@ static bool render_info_popup(const mag_editor *ed, mag_screen *scr,
 }
 
 /* --------------------------------------------------------------------------
+ * Floating Modal Picker Renderer (Files / Live Grep / Buffers)
+ * -------------------------------------------------------------------------- */
+
+static bool picker_pos_highlighted(const uint32_t *hl_pos, size_t hl_count,
+                                   size_t byte_idx) {
+    for (size_t i = 0; i < hl_count; i++) {
+        if ((size_t)hl_pos[i] == byte_idx) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static size_t picker_decode_utf8(const char *s, size_t len, size_t off,
+                                 uint32_t *out_cp) {
+    unsigned char c0 = (unsigned char)s[off];
+    if (c0 < 0x80u) {
+        *out_cp = c0;
+        return 1;
+    }
+    if ((c0 & 0xE0u) == 0xC0u && off + 1 < len) {
+        *out_cp = ((uint32_t)(c0 & 0x1Fu) << 6) |
+                  ((uint32_t)((unsigned char)s[off + 1] & 0x3Fu));
+        return 2;
+    }
+    if ((c0 & 0xF0u) == 0xE0u && off + 2 < len) {
+        *out_cp = ((uint32_t)(c0 & 0x0Fu) << 12) |
+                  ((uint32_t)((unsigned char)s[off + 1] & 0x3Fu) << 6) |
+                  ((uint32_t)((unsigned char)s[off + 2] & 0x3Fu));
+        return 3;
+    }
+    if ((c0 & 0xF8u) == 0xF0u && off + 3 < len) {
+        *out_cp = ((uint32_t)(c0 & 0x07u) << 18) |
+                  ((uint32_t)((unsigned char)s[off + 1] & 0x3Fu) << 12) |
+                  ((uint32_t)((unsigned char)s[off + 2] & 0x3Fu) << 6) |
+                  ((uint32_t)((unsigned char)s[off + 3] & 0x3Fu));
+        return 4;
+    }
+    *out_cp = '?';
+    return 1;
+}
+
+static size_t picker_utf8_col_count(const char *s, size_t byte_len) {
+    size_t cols = 0;
+    size_t off = 0;
+    while (off < byte_len) {
+        uint32_t cp = 0;
+        off += picker_decode_utf8(s, byte_len, off, &cp);
+        cols++;
+    }
+    return cols;
+}
+
+static bool render_picker_modal(const mag_editor *ed, mag_screen *scr,
+                                size_t *out_cur_row, size_t *out_cur_col) {
+    if (!mag_nav_is_open(ed) || scr->width < 24 || scr->height < 8) {
+        return false;
+    }
+
+    size_t box_w = (scr->width * 85u) / 100u;
+    if (box_w < 52u) {
+        box_w = 52u;
+    }
+    if (box_w > 124u) {
+        box_w = 124u;
+    }
+    if (box_w > scr->width - 2u) {
+        box_w = scr->width - 2u;
+    }
+
+    size_t box_h = (scr->height * 78u) / 100u;
+    if (box_h < 10u) {
+        box_h = 10u;
+    }
+    if (box_h > 34u) {
+        box_h = 34u;
+    }
+    if (box_h > scr->height - 2u) {
+        box_h = scr->height - 2u;
+    }
+
+    size_t left = (scr->width - box_w) / 2u;
+    size_t top = (scr->height - box_h) / 2u;
+    size_t bot = top + box_h - 1u;
+    size_t inner_w = box_w - 2u;
+    size_t list_rows = box_h - 4u; /* top + prompt + divider + bottom */
+
+    bool has_preview = (box_w >= 86u);
+    size_t list_w = has_preview ? (inner_w * 52u) / 100u : inner_w;
+    size_t div_col = left + 1u + list_w;
+    size_t prev_left = div_col + 1u;
+    size_t prev_w = has_preview ? (inner_w - list_w - 1u) : 0u;
+
+    mag_nav_picker_set_visible_rows(ed, list_rows);
+
+    mag_rgb bg = mag_rgb_make(30, 30, 46);
+    mag_rgb sel_bg = mag_rgb_make(59, 66, 97);
+    mag_rgb focus_bg = mag_rgb_make(45, 50, 74);
+
+    mag_style border = mag_style_make(mag_rgb_make(108, 112, 134), bg, 0);
+    mag_style title_st =
+        mag_style_make(mag_rgb_make(137, 180, 250), bg, MAG_ATTR_BOLD);
+    mag_style counter_st = mag_style_make(mag_rgb_make(147, 153, 178), bg, 0);
+    mag_style prompt_st =
+        mag_style_make(mag_rgb_make(203, 166, 247), bg, MAG_ATTR_BOLD);
+    mag_style query_st = mag_style_make(mag_rgb_make(205, 214, 244), bg, 0);
+    mag_style notice_ok =
+        mag_style_make(mag_rgb_make(166, 227, 161), bg, MAG_ATTR_BOLD);
+    mag_style notice_err =
+        mag_style_make(mag_rgb_make(243, 139, 168), bg, MAG_ATTR_BOLD);
+    mag_style hint_st = mag_style_make(mag_rgb_make(147, 153, 178), bg, 0);
+
+    mag_style row_norm = mag_style_make(mag_rgb_make(205, 214, 244), bg, 0);
+    mag_style row_sel =
+        mag_style_make(mag_rgb_make(235, 240, 255), sel_bg, MAG_ATTR_BOLD);
+    mag_style hl_norm =
+        mag_style_make(mag_rgb_make(249, 226, 175), bg, MAG_ATTR_BOLD);
+    mag_style hl_sel =
+        mag_style_make(mag_rgb_make(249, 226, 175), sel_bg, MAG_ATTR_BOLD);
+    mag_style prefix_norm = mag_style_make(mag_rgb_make(137, 180, 250), bg, 0);
+    mag_style prefix_sel =
+        mag_style_make(mag_rgb_make(137, 180, 250), sel_bg, MAG_ATTR_BOLD);
+    mag_style dim_st = mag_style_make(mag_rgb_make(108, 112, 134), bg, 0);
+    mag_style prev_text = mag_style_make(mag_rgb_make(186, 194, 222), bg, 0);
+    mag_style prev_focus =
+        mag_style_make(mag_rgb_make(249, 226, 175), focus_bg, MAG_ATTR_BOLD);
+    mag_style prev_focus_ln =
+        mag_style_make(mag_rgb_make(249, 226, 175), focus_bg, MAG_ATTR_BOLD);
+
+    /* Top border: ╭─ Title ───────── count ─╮ */
+    mag_screen_put_cell(scr, top, left, 0x256Du, border);
+    for (size_t c = 1; c + 1 < box_w; c++) {
+        mag_screen_put_cell(scr, top, left + c, 0x2500u, border);
+    }
+    mag_screen_put_cell(scr, top, left + box_w - 1u, 0x256Eu, border);
+
+    char title_buf[128];
+    snprintf(title_buf, sizeof(title_buf), " %s ", mag_nav_picker_title(ed));
+    (void)mag_screen_put_str(scr, top, left + 2u,
+                             inner_w > 2u ? inner_w - 2u : 0u, title_buf,
+                             title_st);
+
+    size_t matched = mag_nav_picker_match_count(ed);
+    size_t total = mag_nav_picker_total_count(ed);
+    char count_buf[64];
+    if (mag_nav_picker_kind(ed) == MAG_PICKER_GREP) {
+        snprintf(count_buf, sizeof(count_buf), " %zu hits (%zu files) ",
+                 matched, total);
+    } else {
+        snprintf(count_buf, sizeof(count_buf), " %zu / %zu ", matched, total);
+    }
+    size_t clen = strlen(count_buf);
+    if (clen + 4u < inner_w) {
+        (void)mag_screen_put_str(scr, top, left + box_w - 2u - clen, clen,
+                                 count_buf, counter_st);
+    }
+
+    /* Prompt row: │ files> query                       [notice] │ */
+    size_t prompt_row = top + 1u;
+    mag_screen_put_cell(scr, prompt_row, left, 0x2502u, border);
+    for (size_t c = 1; c + 1 < box_w; c++) {
+        mag_screen_put_cell(scr, prompt_row, left + c, ' ', border);
+    }
+    mag_screen_put_cell(scr, prompt_row, left + box_w - 1u, 0x2502u, border);
+
+    const char *prompt = mag_nav_picker_prompt(ed);
+    size_t plen = strlen(prompt);
+    size_t q_start_col = left + 2u + plen;
+    (void)mag_screen_put_str(scr, prompt_row, left + 2u,
+                             inner_w > 2u ? inner_w - 2u : 0u, prompt,
+                             prompt_st);
+
+    bool notice_err_flag = false;
+    const char *notice = mag_nav_picker_notice(ed, &notice_err_flag);
+    size_t notice_reserve = 0;
+    if (notice != NULL) {
+        size_t nlen = strlen(notice);
+        if (nlen + 4u < inner_w) {
+            notice_reserve = nlen + 2u;
+            (void)mag_screen_put_str(scr, prompt_row,
+                                     left + box_w - 2u - nlen, nlen, notice,
+                                     notice_err_flag ? notice_err : notice_ok);
+        }
+    }
+
+    size_t qlen = 0;
+    size_t qcur = 0;
+    const char *query = mag_nav_picker_query(ed, &qlen, &qcur);
+    size_t avail_q =
+        (inner_w > plen + 3u + notice_reserve)
+            ? (inner_w - plen - 3u - notice_reserve)
+            : 1u;
+
+    size_t cur_cols = picker_utf8_col_count(query, qcur);
+    size_t skip_cols = cur_cols >= avail_q ? (cur_cols - avail_q + 1u) : 0u;
+    size_t byte_off = 0;
+    size_t col_idx = 0;
+    while (byte_off < qlen && col_idx < skip_cols) {
+        uint32_t cp = 0;
+        byte_off += picker_decode_utf8(query, qlen, byte_off, &cp);
+        col_idx++;
+    }
+    size_t drawn_q = 0;
+    while (byte_off < qlen && drawn_q < avail_q) {
+        uint32_t cp = 0;
+        byte_off += picker_decode_utf8(query, qlen, byte_off, &cp);
+        mag_screen_put_cell(scr, prompt_row, q_start_col + drawn_q, cp,
+                            query_st);
+        drawn_q++;
+    }
+
+    if (out_cur_row != NULL) {
+        *out_cur_row = prompt_row;
+    }
+    if (out_cur_col != NULL) {
+        *out_cur_col = q_start_col + (cur_cols - skip_cols);
+    }
+
+    /* Divider row: ├──────────┬──────────┤ */
+    size_t div_row = top + 2u;
+    mag_screen_put_cell(scr, div_row, left, 0x251Cu, border);
+    for (size_t c = 1; c + 1 < box_w; c++) {
+        uint32_t ch =
+            (has_preview && left + c == div_col) ? 0x252Cu : 0x2500u;
+        mag_screen_put_cell(scr, div_row, left + c, ch, border);
+    }
+    mag_screen_put_cell(scr, div_row, left + box_w - 1u, 0x2524u, border);
+
+    /* Body rows: results list (left) + optional preview (right). */
+    size_t selected = mag_nav_picker_selected(ed);
+    size_t scroll = mag_nav_picker_scroll(ed);
+    const mag_picker_preview *pv =
+        has_preview ? mag_nav_picker_get_preview(ed) : NULL;
+
+    for (size_t i = 0; i < list_rows; i++) {
+        size_t r = top + 3u + i;
+        size_t match_idx = scroll + i;
+        bool is_sel = (matched > 0 && match_idx == selected);
+        mag_style lbg_st = is_sel ? row_sel : row_norm;
+
+        mag_screen_put_cell(scr, r, left, 0x2502u, border);
+        for (size_t c = 0; c < list_w; c++) {
+            mag_screen_put_cell(scr, r, left + 1u + c, ' ', lbg_st);
+        }
+        if (has_preview) {
+            mag_screen_put_cell(scr, r, div_col, 0x2502u, border);
+            for (size_t c = 0; c < prev_w; c++) {
+                mag_screen_put_cell(scr, r, prev_left + c, ' ', border);
+            }
+        }
+        mag_screen_put_cell(scr, r, left + box_w - 1u, 0x2502u, border);
+
+        if (matched == 0) {
+            if (i == 0) {
+                const char *empty_msg =
+                    (mag_nav_picker_kind(ed) == MAG_PICKER_GREP && qlen == 0)
+                        ? "Type to grep workspace (smart-case regex)..."
+                        : "No matches";
+                (void)mag_screen_put_str(scr, r, left + 3u,
+                                         list_w > 3u ? list_w - 3u : 0u,
+                                         empty_msg, dim_st);
+            }
+        } else if (match_idx < matched) {
+            mag_picker_row prow;
+            if (mag_nav_picker_get_row(ed, match_idx, &prow)) {
+                size_t col = left + 1u;
+                size_t col_end = left + 1u + list_w;
+
+                if (col + 2u < col_end) {
+                    if (is_sel) {
+                        mag_screen_put_cell(scr, r, col, 0x25B8u, hl_sel);
+                    } else {
+                        mag_screen_put_cell(scr, r, col, ' ', row_norm);
+                    }
+                    col += 2u;
+                }
+
+                if (prow.prefix != NULL && prow.prefix_len > 0 &&
+                    col < col_end) {
+                    size_t max_pref = (col_end - col) / 2u;
+                    if (max_pref < 16u && col_end - col > 16u) {
+                        max_pref = 16u;
+                    }
+                    size_t poff = 0;
+                    while (poff < prow.prefix_len && col < col_end &&
+                           max_pref > 0) {
+                        uint32_t cp = 0;
+                        poff += picker_decode_utf8(prow.prefix, prow.prefix_len,
+                                                   poff, &cp);
+                        mag_screen_put_cell(scr, r, col++, cp,
+                                            is_sel ? prefix_sel : prefix_norm);
+                        max_pref--;
+                    }
+                    if (col < col_end) {
+                        mag_screen_put_cell(scr, r, col++, ' ', lbg_st);
+                    }
+                }
+
+                size_t toff = 0;
+                while (prow.text != NULL && toff < prow.text_len &&
+                       col < col_end) {
+                    size_t cur_byte = toff;
+                    uint32_t cp = 0;
+                    toff +=
+                        picker_decode_utf8(prow.text, prow.text_len, toff, &cp);
+
+                    bool is_hl = false;
+                    if (prow.hl_span_end > prow.hl_span_start) {
+                        is_hl = (cur_byte >= prow.hl_span_start &&
+                                 cur_byte < prow.hl_span_end);
+                    } else if (prow.hl_count > 0) {
+                        is_hl = picker_pos_highlighted(
+                            prow.hl_pos, prow.hl_count, cur_byte);
+                    } else if (prow.is_dirty && cur_byte < 3u) {
+                        is_hl = true;
+                    }
+
+                    mag_style cst = is_hl ? (is_sel ? hl_sel : hl_norm) : lbg_st;
+                    mag_screen_put_cell(scr, r, col++, cp, cst);
+                }
+            }
+        }
+
+        /* Render preview pane row. */
+        if (has_preview && pv != NULL && prev_w > 2u) {
+            if (i == 0) {
+                (void)mag_screen_put_str(scr, r, prev_left + 1u, prev_w - 2u,
+                                         pv->title, title_st);
+            } else if (i - 1u < pv->line_count) {
+                size_t pl_idx = i - 1u;
+                size_t line_no = pv->first_line_1based + pl_idx;
+                bool is_focus =
+                    (pv->focus_line_1based > 0 &&
+                     line_no == pv->focus_line_1based);
+
+                if (is_focus) {
+                    for (size_t c = 0; c < prev_w; c++) {
+                        mag_screen_put_cell(scr, r, prev_left + c, ' ',
+                                            prev_focus);
+                    }
+                }
+
+                char lnum[16];
+                snprintf(lnum, sizeof(lnum), "%4zu ", line_no);
+                size_t ln_w = strlen(lnum);
+                (void)mag_screen_put_str(scr, r, prev_left + 1u,
+                                         prev_w > 2u ? prev_w - 2u : 0u, lnum,
+                                         is_focus ? prev_focus_ln : dim_st);
+                if (prev_w > ln_w + 2u) {
+                    (void)mag_screen_put_str(scr, r, prev_left + 1u + ln_w,
+                                             prev_w - ln_w - 2u,
+                                             pv->lines[pl_idx],
+                                             is_focus ? prev_focus : prev_text);
+                }
+            }
+        }
+    }
+
+    /* Bottom border: ╰─ hints ───────────┴──────────╯ */
+    mag_screen_put_cell(scr, bot, left, 0x2570u, border);
+    for (size_t c = 1; c + 1 < box_w; c++) {
+        uint32_t ch =
+            (has_preview && left + c == div_col) ? 0x2534u : 0x2500u;
+        mag_screen_put_cell(scr, bot, left + c, ch, border);
+    }
+    mag_screen_put_cell(scr, bot, left + box_w - 1u, 0x256Fu, border);
+
+    char hint_buf[128];
+    snprintf(hint_buf, sizeof(hint_buf), " %s ", mag_nav_picker_hint(ed));
+    size_t max_hint = has_preview ? (list_w > 2u ? list_w - 2u : 0u)
+                                  : (inner_w > 2u ? inner_w - 2u : 0u);
+    if (max_hint > 0) {
+        (void)mag_screen_put_str(scr, bot, left + 2u, max_hint, hint_buf,
+                                 hint_st);
+    }
+
+    return true;
+}
+
+/* --------------------------------------------------------------------------
  * Public Renderer Entry Points
  * -------------------------------------------------------------------------- */
 
@@ -807,7 +1188,8 @@ void mag_renderer_draw(mag_renderer *r, const mag_editor *ed, mag_screen *scr) {
         (ed->mode == MAG_MODE_SELECT) || (r->last_mode == MAG_MODE_SELECT) ||
         (r->last_sel_count != ec_sel_count(buf->sel)) ||
         (ec_sel_count(buf->sel) > 1) || r->last_had_which_key ||
-        r->last_had_popup || ed->popup_visible;
+        r->last_had_popup || ed->popup_visible || r->last_had_picker ||
+        mag_nav_is_open(ed);
 
     r->last_rows_painted = 0;
 
@@ -857,20 +1239,33 @@ void mag_renderer_draw(mag_renderer *r, const mag_editor *ed, mag_screen *scr) {
     }
     size_t cmd_cursor_col = render_command_bar(ed, scr, cmd_row);
 
+    bool picker_visible = false;
+    size_t picker_cur_row = 0;
+    size_t picker_cur_col = 0;
+    if (mag_nav_is_open(ed)) {
+        picker_visible =
+            render_picker_modal(ed, scr, &picker_cur_row, &picker_cur_col);
+    }
+    r->last_picker_visible = picker_visible;
+
     bool wk_visible = false;
-    if (ed->mode != MAG_MODE_INSERT && ed->mode != MAG_MODE_COMMAND) {
+    if (!picker_visible && ed->mode != MAG_MODE_INSERT &&
+        ed->mode != MAG_MODE_COMMAND) {
         wk_visible = render_which_key_popup(ed, scr, viewport_h);
     }
     r->last_which_key_visible = wk_visible;
 
     bool popup_visible = false;
-    if (ed->popup_visible) {
+    if (!picker_visible && ed->popup_visible) {
         popup_visible = render_info_popup(ed, scr, viewport_h);
     }
     r->last_popup_visible = popup_visible;
 
     /* Cursor placement & mode-aware DECSCUSR shape. */
-    if (ed->mode == MAG_MODE_COMMAND) {
+    if (picker_visible) {
+        mag_screen_set_cursor(scr, picker_cur_row, picker_cur_col, true,
+                              MAG_CURSOR_BAR);
+    } else if (ed->mode == MAG_MODE_COMMAND) {
         mag_screen_set_cursor(scr, cmd_row, cmd_cursor_col, true,
                               MAG_CURSOR_BAR);
     } else if (viewport_h > 0 && cur_pos.line >= top_line &&
@@ -901,5 +1296,6 @@ void mag_renderer_draw(mag_renderer *r, const mag_editor *ed, mag_screen *scr) {
     r->last_primary_head = pcur.head;
     r->last_had_which_key = wk_visible;
     r->last_had_popup = popup_visible;
+    r->last_had_picker = picker_visible;
     r->force_full = false;
 }
