@@ -88,10 +88,7 @@ static int run_interactive(int file_count, char **files, bool load_config) {
     mag_renderer_init(&renderer);
 
     mag_nav_ctx nav_ctx;
-    memset(&nav_ctx, 0, sizeof(nav_ctx));
-    nav_ctx.term = term;
-    nav_ctx.renderer = &renderer;
-    nav_ctx.screen = scr;
+    mag_nav_init(&nav_ctx);
     mag_nav_attach(ed, &nav_ctx);
 
     mag_lua *lua = mag_lua_create(ed);
@@ -125,6 +122,7 @@ static int run_interactive(int file_count, char **files, bool load_config) {
     mag_syntax_attach(ed, NULL);
     mag_syntax_destroy(syn);
     mag_editor_destroy(ed);
+    mag_nav_cleanup(&nav_ctx);
     mag_screen_destroy(scr);
     mag_term_destroy(term);
     return 0;

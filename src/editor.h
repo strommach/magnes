@@ -156,6 +156,8 @@ typedef mag_status (*mag_pipe_handler_fn)(mag_editor *ed,
                                           const char *shell_cmd, void *ctx);
 typedef mag_status (*mag_nav_handler_fn)(mag_editor *ed, mag_action nav_action,
                                          void *ctx);
+typedef mag_status (*mag_picker_key_fn)(mag_editor *ed, mag_key key, void *ctx);
+typedef void (*mag_picker_cleanup_fn)(void *ctx);
 typedef mag_status (*mag_lua_handler_fn)(mag_editor *ed, int lua_ref,
                                          void *ctx);
 typedef bool (*mag_cmd_handler_fn)(mag_editor *ed, const char *name,
@@ -234,6 +236,10 @@ struct mag_editor {
     void *pipe_ctx;
     mag_nav_handler_fn nav_handler;
     void *nav_ctx;
+    bool picker_active;
+    mag_picker_key_fn picker_key_handler;
+    mag_picker_cleanup_fn picker_cleanup;
+    void *picker_ctx;
     mag_lua_handler_fn lua_handler;
     void *lua_ctx;
     mag_cmd_handler_fn cmd_handler;

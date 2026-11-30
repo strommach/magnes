@@ -3615,6 +3615,13 @@ void mag_editor_destroy(mag_editor *ed) {
         ed->bufmgr->on_buf_save = NULL;
         ed->bufmgr->hook_ctx = NULL;
     }
+    if (ed->picker_cleanup != NULL) {
+        ed->picker_cleanup(ed->picker_ctx);
+        ed->picker_cleanup = NULL;
+        ed->picker_key_handler = NULL;
+        ed->picker_ctx = NULL;
+        ed->picker_active = false;
+    }
     mag_editor_close_popup(ed);
     mag_bufmgr_destroy(ed->bufmgr);
     mag_keymap_destroy(ed->keymap);
@@ -3652,7 +3659,9 @@ void mag_editor_handle_key(mag_editor *ed, mag_key key) {
                   .head
             : 0;
 
-    if (ed->mode == MAG_MODE_INSERT) {
+    if (ed->picker_active && ed->picker_key_handler != NULL) {
+        (void)ed->picker_key_handler(ed, key, ed->picker_ctx);
+    } else if (ed->mode == MAG_MODE_INSERT) {
         handle_insert_key(ed, key);
     } else if (ed->mode == MAG_MODE_COMMAND) {
         handle_command_key(ed, key);
