@@ -1,3 +1,9 @@
 [submodule "vendor/editcore"]
 	path = vendor/editcore
 	url = git@github.com:strommach/editcore.git
+[submodule "vendor/iridium"]
+	path = vendor/iridium
+	url = git@github.com:strommach/iridium.git
+[submodule "vendor/rigel"]
+	path = vendor/rigel
+	url = git@github.com:strommach/rigel.git
